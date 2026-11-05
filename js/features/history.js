@@ -1,34 +1,81 @@
-/* Transaction history list and the receipt sheet (void a sale, mark pay-later as paid). */
+/* History: sales for a date range (search; payment, status and staff filters; grouped by day; CSV export),
+   and the stock log (deliveries received and stock corrected by hand).
+   Tap a sale for its receipt: the owner can void it or mark pay-later as paid. Older days load when a range reaches them. */
+
+const histRange = () => rangeOf(state.histR, state.histFrom, state.histTo);
+const unpaidSales = () => storeSales().filter(s => kindOf(s.method)==='credit' && !s.paidTs && !s.voided);
 
 function filteredHist(){
-  const q = state.histQ.trim().toLowerCase();
-  return daySales(state.histDate, true).filter(s =>
-    (state.histM==='all' || state.histM===s.method || (state.histM==='late'&&s.late) || (state.histM==='void'&&s.voided)) &&
-    (!q || s.id.toLowerCase().includes(q) || (s.customer||'').toLowerCase().includes(q) || s.items.some(i=>i.name.toLowerCase().includes(q)))
+  const q = state.histQ.trim().toLowerCase(), m = state.histM, [from, to] = histRange();
+  return (m==='unpaid' ? unpaidSales() : rangeSales(from, to, true)).filter(s =>
+    (m==='all' || m==='unpaid' || m===s.method || (m==='late' && s.late) || (m==='void' && s.voided)) &&
+    (state.histS==='all' || s.by===state.histS) &&
+    (!q || s.id.toLowerCase().includes(q) || (s.customer||'').toLowerCase().includes(q) || (s.gref||'').toLowerCase().includes(q) || s.items.some(i => i.name.toLowerCase().includes(q)))
   ).reverse();
 }
+const loadingRows = () => `<div class="empty" style="padding:28px"><div class="spinner"></div>Loading older days…</div>`;
+
 function histRows(){
-  if (state.histLoading) return `<div class="empty" style="padding:28px">Loading sales for ${fmtDate(state.histDate)}…</div>`;
-  const rows = filteredHist(), valid = rows.filter(s=>!s.voided);
-  if (!rows.length) return `<div class="empty" style="padding:28px">No transactions match. Try another date or clear the search.</div>`;
-  return `<div class="tbl-wrap"><table><thead><tr><th>Receipt</th><th>Time</th><th>Items</th><th>Payment</th><th class="amt">Total</th></tr></thead><tbody>
-    ${rows.map(s=>`<tr data-act="open" data-id="${s.id}" class="${s.voided?'voided':''}">
-      <td class="mono">${s.id}</td><td>${fmtTime(s.ts)}</td>
-      <td>${esc(s.items.map(i=>i.name).join(', '))} ${s.late?'<span class="pill p-late">Late</span>':''} ${s.voided?'<span class="pill p-void">Void</span>':''}</td>
-      <td><span class="pill ${pillFor(s.method)}">${esc(method(s.method).name)}</span>${s.customer?`<div class="muted" style="font-size:12px">${esc(s.customer)}</div>`:''}</td>
-      <td class="amt">${money(s.total)}</td></tr>`).join('')}
-  </tbody></table></div>
-  <div class="sumrow"><span>${valid.length} valid of ${rows.length} shown</span><strong class="mono">${money(valid.reduce((a,x)=>a+x.total,0))}</strong></div>`;
+  if (state.histLoading) return loadingRows();
+  const rows = filteredHist(), valid = rows.filter(s => !s.voided), [from, to] = histRange();
+  if (!rows.length) return `<div class="empty" style="padding:28px">No sales match. Try other dates or clear the search.</div>`;
+  const days = {};
+  for (const s of valid) { const d = days[dayKey(s.ts)] ||= {n:0, v:0}; d.n++; d.v += s.total; }
+  const unpaid = rows.filter(s => kindOf(s.method)==='credit' && !s.paidTs && !s.voided);
+  let html = '', cur = '';
+  for (const s of rows) {
+    const k = dayKey(s.ts);
+    if (k!==cur) { cur = k; const d = days[k] || {n:0, v:0};
+      html += `${html ? '</tbody>' : ''}<tbody><tr class="day-row"><th colspan="5"><span>${k===todayKey() ? 'Today, ' : ''}${fmtDate(k)}</span><span>${plural(d.n, 'sale')} · <b class="mono">${money(d.v)}</b></span></th></tr>`; }
+    html += `<tr data-act="open" data-id="${s.id}" class="${s.voided ? 'voided' : ''}">
+      <td class="mono h-id">${s.id}</td><td class="h-time">${fmtTime(s.ts)}</td>
+      <td class="h-items">${esc(s.items.map(i => i.name).join(', '))} ${s.late ? '<span class="pill p-late">Late</span>' : ''} ${s.voided ? '<span class="pill p-void">Void</span>' : ''}</td>
+      <td class="h-pay"><span class="pill ${pillFor(s.method)}">${esc(method(s.method).name)}</span>${s.customer ? `<div class="muted" style="font-size:12px">${esc(s.customer)}${kindOf(s.method)==='credit' && !s.voided ? (s.paidTs ? ' · paid' : ' · unpaid') : ''}</div>` : ''}</td>
+      <td class="amt h-amt">${money(s.total)}</td></tr>`;
+  }
+  return `<div class="sumbar"><span><b>${plural(valid.length, 'sale')}</b> · ${state.histM==='unpaid' ? 'any date' : fmtRange(from, to)}${rows.length > valid.length ? ` · ${rows.length - valid.length} voided` : ''}${unpaid.length && state.histM!=='unpaid' ? ` · ${money(unpaid.reduce((a, s) => a + s.total, 0))} unpaid` : ''}</span>
+    <strong class="mono">${money(valid.reduce((a, x) => a + x.total, 0))}</strong></div>
+  <div class="tbl-wrap"><table class="htable"><thead><tr><th>Receipt</th><th>Time</th><th>Items</th><th>Payment</th><th class="amt">Total</th></tr></thead>${html}</tbody></table></div>`;
 }
+
+function filteredMoves(){
+  const q = state.histQ.trim().toLowerCase(), k = state.histK, [from, to] = histRange();
+  return rangeMoves(from, to).filter(m => (k==='all' || m.kind===k) &&
+    (!q || [m.supplier, m.ref, m.note, m.reason, m.by, ...m.items.map(i => i.name)].some(x => (x || '').toLowerCase().includes(q)))).reverse();
+}
+function moveRows(){
+  if (state.histLoading) return loadingRows();
+  if (db.movesOff) return `<div class="empty" style="padding:24px">${isOwner() ? RULES_NOTE : 'Stock history isn’t switched on for this shop yet. Ask the owner.'}</div>`;
+  const rows = filteredMoves(), owner = isOwner(), [from, to] = histRange();
+  if (!rows.length) return `<div class="empty" style="padding:28px">No stock changes in these dates. Deliveries received and stock corrected by hand show up here.</div>`;
+  const got = rows.filter(m => m.kind==='restock'), units = r2(got.reduce((a, m) => a + m.items.reduce((b, it) => b + it.qty, 0), 0)), spent = r2(got.reduce((a, m) => a + m.total, 0));
+  return `<div class="sumbar"><span><b>${plural(rows.length, 'entry', 'entries')}</b> · ${fmtRange(from, to)}${got.length ? ` · ${fmtNum(units)} units received` : ''}</span>${owner && spent ? `<strong class="mono">${money(spent)} spent</strong>` : ''}</div>
+  <div class="tbl-wrap"><table class="htable mtable"><thead><tr><th>When</th><th>Type</th><th>Items</th><th>Details</th><th class="amt">${owner ? 'Cost' : ''}</th></tr></thead><tbody>
+    ${rows.map(m => { const [label, pill] = MOVE_KINDS[m.kind] || [m.kind, 'p-paid'];
+      return `<tr data-act="openMove" data-id="${m.id}">
+      <td class="h-time">${fmtWhen(m.ts)}</td><td class="h-id"><span class="pill ${pill}">${esc(label)}</span></td>
+      <td class="h-items">${esc(m.items.map(i => `${i.name} ${i.qty > 0 ? '+' : i.qty < 0 ? '−' : '±'}${fmtNum(Math.abs(i.qty))}`).join(', '))}</td>
+      <td class="h-pay muted">${esc([m.supplier, m.reason, m.ref && 'No. ' + m.ref].filter(Boolean).join(' · ') || '—')}<div style="font-size:12px">${esc(m.by)}</div></td>
+      <td class="amt h-amt">${owner && m.kind==='restock' && m.total ? money(m.total) : ''}</td></tr>`; }).join('')}
+  </tbody></table></div>`;
+}
+
 function viewHistory(){
-  const opts = [['all','All'], ...db.methods.map(m=>[m.id, m.name]), ['late','Late entries'], ['void','Voided']];
-  return `<div class="sec-head"><h2>Transaction history</h2><span class="muted" style="font-size:14px">Tap a row to see the full receipt</span></div>
-  <div class="filters">
-    <label class="field">Date<input type="date" id="hDate" value="${state.histDate}" max="${todayKey()}"></label>
-    <label class="field q">Search<input id="hQ" placeholder="Receipt no., item, or customer" value="${esc(state.histQ)}"></label>
-    <label class="field">Show<select id="hM">${opts.map(([k,v])=>`<option value="${esc(k)}" ${state.histM===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+  const tab = state.histTab, tk = todayKey(), [from, to] = histRange();
+  const staff = [...new Set(storeSales().map(s => s.by).filter(Boolean))].sort();
+  const opts = [['all','All sales'], ...db.methods.map(m => [m.id, m.name]), ['unpaid','Unpaid (any date)'], ['late','Late entries'], ['void','Voided']];
+  return `<div class="sec-head"><h2>History</h2>
+    <div class="head-r"><div class="seg" role="group" aria-label="Show" data-ind="hist">${[['sales','Sales'],['stock','Stock']].map(([k, l]) => `<button data-act="histTab" data-v="${k}" aria-pressed="${tab===k}">${l}</button>`).join('')}</div>
+    <button class="btn sm" data-act="exportHist">${icon('download')}<span>CSV</span></button></div></div>
+  <div class="filters hf">
+    <label class="field">Dates<select id="hR">${RANGES.map(([k, l]) => `<option value="${k}" ${state.histR===k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${state.histR==='custom' ? `<label class="field">From<input type="date" id="hFrom" value="${from}" max="${tk}"></label><label class="field">To<input type="date" id="hTo" value="${to}" max="${tk}"></label>` : ''}
+    <label class="field q">Search<input id="hQ" type="search" placeholder="${tab==='sales' ? 'Receipt no., item, customer or reference' : 'Product, supplier, reason or note'}" value="${esc(state.histQ)}"></label>
+    ${tab==='sales' ? `<label class="field">Show<select id="hM">${opts.map(([k, v]) => `<option value="${esc(k)}" ${state.histM===k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      ${staff.length > 1 ? `<label class="field">Recorded by<select id="hS"><option value="all">Everyone</option>${staff.map(n => `<option value="${esc(n)}" ${state.histS===n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}`
+    : `<label class="field">Show<select id="hK">${[['all','All changes'], ...Object.entries(MOVE_KINDS).map(([k, [l]]) => [k, l + 's'])].map(([k, l]) => `<option value="${k}" ${state.histK===k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`}
   </div>
-  <div class="card" id="hList">${histRows()}</div>`;
+  <div class="card" id="hList">${tab==='sales' ? histRows() : moveRows()}</div>`;
 }
 
 function sheet(){
@@ -57,20 +104,14 @@ function sheet(){
 }
 
 /* ---------- actions ---------- */
-/* Days older than the first load are fetched when picked */
-async function pickHistDate(key){
-  state.histDate = key || todayKey();
-  if (state.histDate < db.loadedFrom && !db.fetchedDays.includes(state.histDate)) {
-    state.histLoading = true; $('#hList').innerHTML = histRows();
-    await attempt(async () => {
-      const day = await api.salesForDay(db.workspace.id, state.histDate);
-      const have = new Set(db.sales.map(s => s.uuid));
-      db.sales.push(...day.filter(s => !have.has(s.uuid))); db.sales.sort((a,b) => a.ts-b.ts);
-      db.fetchedDays.push(state.histDate);
-    });
-    state.histLoading = false;
-  }
-  $('#hList').innerHTML = histRows();
+/* a new date range: fetch older days it reaches first */
+async function setHistRange(){
+  const [from, to] = histRange();
+  if (!missingDays(from, to).length) return;
+  state.histLoading = true;
+  const list = $('#hList'); if (list) list.innerHTML = loadingRows();
+  await attempt(() => ensureRange(from, to));
+  state.histLoading = false;
 }
 const openSale = id => db.sales.find(x => x.id===id);
 function replaceSale(s){ const i = db.sales.findIndex(x => x.uuid===s.uuid); if (i >= 0) db.sales[i] = s; }
@@ -88,4 +129,18 @@ async function markPaid(btn){
   let saved;
   if (!await attempt(async () => { saved = await api.markPaid(s.uuid); }, {btn})) return false;
   replaceSale(saved); toast((s.customer || s.id) + ' marked as paid');
+}
+
+/* the list as shown (same dates, filters and search) as a CSV file for Excel or Google Sheets */
+function exportHist(){
+  const [from, to] = histRange(), sales = state.histTab==='sales', owner = isOwner();
+  const name = `${store().prefix}-${sales ? 'sales' : 'stock'}-${sales && state.histM==='unpaid' ? 'unpaid' : from + (from===to ? '' : '-to-' + to)}.csv`;
+  if (sales) downloadCsv(name, [['Receipt','Date','Time','Items','Payment','Customer','Reference','Total','Status','Late entry','Recorded by'],
+    ...filteredHist().reverse().map(s => [s.id, dayKey(s.ts), fmtTime(s.ts), s.items.map(i => i.name + ' x ' + (+i.qty)).join('; '), method(s.method).name,
+      s.customer || '', s.gref || '', s.total, s.voided ? 'Voided: ' + s.voided.reason : kindOf(s.method)==='credit' && !s.paidTs ? 'Unpaid' : 'Paid', s.late ? 'Yes' : '', s.by])]);
+  else downloadCsv(name, [['Date','Time','Type','Product','Change','Unit','Before','After', ...(owner ? ['Cost each'] : []),'Supplier','Invoice no.','Reason','Note','By'],
+    ...filteredMoves().reverse().flatMap(m => m.items.map(it => [dayKey(m.ts), fmtTime(m.ts), (MOVE_KINDS[m.kind] || [m.kind])[0], it.name, it.qty, it.unit,
+      it.before ?? '', it.after, ...(owner ? [it.cost ?? ''] : []), m.supplier, m.ref, m.reason, m.note, m.by]))]);
+  toast('CSV downloaded: ' + name);
+  return false;
 }

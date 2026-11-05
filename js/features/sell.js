@@ -24,7 +24,8 @@ function viewSell(){
   <section style="min-width:0">
     ${nudge()}
     <div class="sec-head"><h2>Tap an item to add it</h2><span class="muted" style="font-size:14px">${esc(store().name)}</span></div>
-    ${products().length > 8 ? `<label class="field" style="margin-bottom:10px"><span class="sr">Find a product</span><input id="sellQ" type="search" placeholder="Search name, category or SKU" value="${esc(state.sellQ)}"></label>` : ''}
+    ${products().length > 8 || canScan() || products().some(p => p.sku) ? `<div class="sell-find"><label class="field"><span class="sr">Find a product</span><input id="sellQ" type="search" placeholder="Search, or scan a barcode" value="${esc(state.sellQ)}" autocomplete="off"></label>
+      ${canScan() ? `<button class="btn" data-act="scan" data-v="sell" aria-label="Scan a barcode with the camera">${icon('scan')}<span>Scan</span></button>` : ''}</div>` : ''}
     ${cats.length > 1 ? `<div class="chips" style="margin-bottom:12px">${['all',...cats].map(c=>`<button class="chip" data-act="cat" data-v="${esc(c)}" aria-pressed="${state.cat===c}">${c==='all'?'All':esc(c)}</button>`).join('')}</div>` : ''}
     <div class="grid" id="sellGrid">${sellGrid()}</div>
     <form id="customForm" class="custom card">
@@ -33,7 +34,8 @@ function viewSell(){
       <button class="btn" type="submit">Add item</button>
     </form>
   </section>
-  <aside class="cart card" aria-label="Current sale">
+  ${state.cart.length?`<button class="cartbar" data-act="toCart"><span>${state.cart.length} item${state.cart.length>1?'s':''} · <b class="mono">${money(total)}</b></span><span>Checkout ↓</span></button>`:''}
+  <aside class="cart card" id="cart" aria-label="Current sale">
     <div class="cart-head"><h2>Current sale</h2><span class="mono muted" style="font-size:13px">${nextId()}</span></div>
     <div class="lines">${state.cart.length ? state.cart.map((l,i)=>`
       <div class="line">
@@ -51,6 +53,7 @@ function viewSell(){
     ${m.kind==='cash'?`<label class="field">Cash received<input id="tendered" type="text" inputmode="decimal" data-num="2" autocomplete="off" placeholder="Exact amount" value="${esc(state.tendered)}"></label>
       <div class="change"><span>Change</span><span class="mono" id="changeOut"></span></div>`:''}
     ${m.kind==='credit'?`<label class="field">Customer name<input id="customer" placeholder="Who will pay later?" value="${esc(state.customer)}" maxlength="40"></label>`:''}
+    ${m.kind==='digital' && (m.qr || m.account)?`<div class="qr-row"><span class="muted">${esc(m.account)}</span>${m.qr?`<button class="btn sm" data-act="showQr" data-id="${m.id}">Show QR code</button>`:''}</div>`:''}
     ${m.kind==='digital'?`<label class="field">${esc(m.name)} reference no. (optional)<input id="gref" placeholder="Reference or approval no." maxlength="30"></label>`:''}
     <label class="check"><input type="checkbox" id="lateChk" ${state.late?'checked':''}><span>This sale happened earlier and I forgot to record it</span></label>
     ${state.late?`<label class="field">Time the sale happened<input id="lateTime" type="time" value="${esc(state.lateTime)}"></label>`:''}
@@ -58,6 +61,29 @@ function viewSell(){
     <button class="btn primary record" id="recordBtn" data-act="record">Record sale</button>
     ${last?`<div class="last">Saved <span class="mono">${last.id}</span> · ${money(last.total)} · ${esc(method(last.method).name)} · ${fmtTime(last.ts)}${last.late?' (late entry)':''}</div>`:''}
   </aside></div>`;
+}
+
+/* phones: the cart sits below the products, so a bar at the bottom jumps to it; hidden while the cart is on screen */
+let cartIO;
+function watchCartBar(){
+  if (cartIO) cartIO.disconnect();
+  const bar = $('.cartbar'), cart = $('#cart');
+  if (!bar || !cart || !window.IntersectionObserver) return;
+  cartIO = new IntersectionObserver(([e]) => bar.classList.toggle('away', e.isIntersecting), {threshold:.1});
+  cartIO.observe(cart);
+}
+
+/* big QR for the customer to scan, with the amount to send */
+function qrModal(){
+  const m = method(state.modal.id);
+  return `<div class="card sheet" data-stop role="dialog" aria-label="Pay with ${esc(m.name)}">
+    <div class="cart-head"><h2>Pay with ${esc(m.name)}</h2><button type="button" class="btn ghost" data-act="closeModal">Close</button></div>
+    ${state.cart.length?`<div class="qr-amt"><span class="eyebrow">Amount to send</span><strong>${money(cartTotal())}</strong></div>`:''}
+    ${m.qr?`<img class="qr-big" src="${esc(m.qr)}" alt="${esc(m.name)} QR code">`:''}
+    ${m.account?`<p class="qr-acct">${esc(m.account)}</p>`:''}
+    <p class="note">Ask the customer to scan, send the exact amount and show you the confirmation. Then type its reference no. and record the sale.</p>
+    <div class="actions"><button type="button" class="btn primary" data-act="closeModal">Done</button></div>
+  </div>`;
 }
 
 function checkoutErr(){
@@ -82,14 +108,31 @@ function updateCheckout(){
 }
 
 /* ---------- actions ---------- */
-function addToCart(el){
-  const p = findProduct(el.dataset.id), l = state.cart.find(x=>x.pid===p.id);
+function addToCart(el){ addProductToCart(el.dataset.id); }
+/* from a tap, a scan or the search palette; returns why it couldn't be added, if it couldn't */
+function addProductToCart(id){
+  const p = findProduct(id); if (!p) return 'That product no longer exists.';
+  if (p.active===false) return p.name + ' is hidden from the Sell screen.';
+  if (stockState(p)==='out') return p.name + ' is out of stock.';
+  const l = state.cart.find(x=>x.pid===p.id);
   if (l) l.qty = r2(l.qty + Math.max(1, p.step)); else state.cart.push({pid:p.id, name:p.name, price:p.price, unit:p.unit, step:p.step, qty:1});
+  state.bump = state.cart.indexOf(l || state.cart.at(-1));
+  return '';
+}
+/* Enter in the search box: an exact SKU (what a scanner gun types) or the only match goes into the sale */
+function sellEnter(){
+  const q = state.sellQ.trim(); if (!q) return false;
+  const exact = findBySku(q), list = exact ? [exact] : products().filter(p => p.active!==false && [p.name, p.sku, p.category].some(x => (x||'').toLowerCase().includes(q.toLowerCase())));
+  if (list.length!==1) { if (!list.length) toast('Nothing matches “' + q + '”'); return false; }
+  const why = addProductToCart(list[0].id);
+  if (why) { toast(why); return false; }
+  state.sellQ = ''; state.focus = '#sellQ';
+  rerender();
 }
 function changeQty(el, dir){
   const i = +el.dataset.i, l = state.cart[i];
   l.qty = r2(l.qty + dir*l.step);
-  if (l.qty <= 0) state.cart.splice(i, 1);
+  if (l.qty <= 0) state.cart.splice(i, 1); else state.bump = i;
 }
 function addCustomItem(){
   const n = $('#cName').value.trim(), p = num($('#cPrice').value);
@@ -103,7 +146,8 @@ async function recordSale(btn){
   const total = cartTotal(), k = kindOf(state.method), cart = state.cart;
   const args = {
     store: state.store, method: state.method, byName: me.name,
-    items: cart.map(({pid,name,price,qty,unit}) => ({pid, name, price, qty, unit})),
+    // the cost price at the time of sale is kept on each line, so profit stays right after costs change
+    items: cart.map(({pid,name,price,qty,unit}) => { const p = pid && findProduct(pid); return {pid, name, price, qty, unit, ...(p && p.cost!=null ? {cost:p.cost} : {})}; }),
     tendered: k==='cash' ? (state.tendered==='' ? total : num(state.tendered)) : null,
     customer: k==='credit' ? state.customer.trim() : null,
     ref: k==='digital' && $('#gref') ? $('#gref').value.trim() : null,

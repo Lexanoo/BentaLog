@@ -1,4 +1,4 @@
-/* "My account" dialog: name, password (email accounts only), switch shop, sign out. */
+/* "My account" dialog: name, password (email accounts only), light / dark appearance, switch shop, sign out. */
 
 function accountModal(){
   const google = me.provider==='google', shops = state.memberships.filter(m => m.status==='active');
@@ -14,6 +14,8 @@ function accountModal(){
     </div>`}
     <p class="err" id="mErr" role="alert"></p>
     <div class="actions"><button class="btn primary" type="submit">Save</button></div>
+    <div class="eyebrow" style="margin-top:6px">Appearance <span class="hint" style="text-transform:none;letter-spacing:0">On this device</span></div>
+    <div class="seg full" role="group" aria-label="Appearance" data-ind="theme">${[['auto','Automatic'],['light','Light'],['dark','Dark']].map(([k,l]) => `<button type="button" data-act="theme" data-v="${k}" aria-pressed="${savedTheme()===k}">${l}</button>`).join('')}</div>
     <div class="eyebrow" style="margin-top:6px">Shops</div>
     ${shops.length > 1 ? `<label class="field">Open shop<select id="aShop">${shops.map(m=>`<option value="${m.workspaceId}" ${m.workspaceId===db.workspace.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
     <div class="actions"><button type="button" class="btn" data-act="otherShop">Create or join another shop</button><button type="button" class="btn" data-act="logout">Sign out</button></div>

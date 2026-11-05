@@ -8,9 +8,11 @@
      workspaces/{ws}                  shop: name, settings, joinCode, createdBy
        members/{uid}                  uid, role, status, name, email, avatar, lastSeen
        stores/{id}                    business tabs: name, prefix, seq (last receipt number)
-       methods/{id}                   payment methods: name, kind, active
-       products/{id}                  storeId, name, category, sku, price, unit, step, stock, active
+       methods/{id}                   payment methods: name, kind, active, qr (image data URL), account
+       products/{id}                  storeId, name, category, sku, price, cost, unit, step, stock, reorder, active
        sales/{receiptNo}              storeId, ts, items, total, methodId, …, unpaid (pay-later not yet collected)
+       stockMoves/{id}                storeId, kind (restock | adjust | count), ts, items [{pid, name, unit, qty, cost, before, after}],
+                                      total (cost of a delivery), supplier, ref, note, reason, byName, byUser
        closings/{storeId_day}         storeId, day, expected, counted, diff
    Times are stored as milliseconds (Date.now()). */
 
@@ -43,9 +45,12 @@ async function inBatches(items, write){
 const toUser = u => ({id:u.uid, email:u.email || '', name:u.displayName || (u.email || '').split('@')[0], avatar:u.photoURL || null,
   provider: u.providerData.some(p => p.providerId==='google.com') ? 'google' : 'email'});
 const toStore = r => ({id:r.id, name:r.name, prefix:r.prefix, seq:r.seq || 0});
-const toMethod = r => ({id:r.id, name:r.name, kind:r.kind, active:r.active!==false});
-const toProduct = r => ({id:r.id, store:r.storeId, name:r.name, category:r.category||'', sku:r.sku||'', price:+r.price, unit:r.unit,
-  step:+r.step, stock:r.stock==null ? null : +r.stock, active:r.active!==false, created_at:r.createdAt});
+const toMethod = r => ({id:r.id, name:r.name, kind:r.kind, active:r.active!==false,
+  qr: /^data:image\//.test(r.qr || '') ? r.qr : null, account: r.account || ''});
+const toProduct = r => ({id:r.id, store:r.storeId, name:r.name, category:r.category||'', sku:r.sku||'', price:+r.price, cost:r.cost==null ? null : +r.cost,
+  unit:r.unit, step:+r.step, stock:r.stock==null ? null : +r.stock, reorder:r.reorder==null ? null : +r.reorder, active:r.active!==false, created_at:r.createdAt});
+const toMove = r => ({id:r.id, store:r.storeId, kind:r.kind, ts:r.ts, items:r.items || [], total:+r.total || 0, supplier:r.supplier || '',
+  ref:r.ref || '', note:r.note || '', reason:r.reason || '', by:r.byName || ''});
 const toSale = r => ({uuid:r.id, id:r.receiptNo, store:r.storeId, ts:r.ts, items:r.items || [], total:+r.total, method:r.methodId,
   tendered: r.tendered==null ? undefined : +r.tendered, customer: r.customer || undefined, gref: r.ref || undefined,
   late: !!r.late, recordedTs: r.recordedTs || r.ts, paidTs: r.paidTs || undefined, voided: r.voided || undefined, by: r.byName || ''});
@@ -53,7 +58,8 @@ const toClosing = r => ({id:r.id, store:r.storeId, date:r.day, expected:+r.expec
 const toMember = r => ({id:r.id, role:r.role, status:r.status, created:r.createdAt, lastLogin:r.lastSeen || null,
   name:r.name || '', email:r.email || '', avatar:r.avatar || null});
 /* app product -> document fields */
-const productDoc = p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:p.price, unit:p.unit, step:p.step, stock:p.stock ?? null, active:p.active!==false});
+const productDoc = p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:p.price, cost:p.cost ?? null, unit:p.unit, step:p.step,
+  stock:p.stock ?? null, reorder:p.reorder ?? null, active:p.active!==false});
 /* the signed-in user's details copied onto their membership, so teammates can see them */
 const memberProfile = u => { const x = toUser(u); return {name:x.name, email:x.email, avatar:x.avatar}; };
 
@@ -71,6 +77,7 @@ function assembleShop(ws, parts, loadedFrom){
     settings: {...DEFAULT_SETTINGS, ...(w.settings || {})},
     stores: stores.map(toStore), methods: methods.map(toMethod), products: byStore,
     sales: [...sales.values()].sort((a,b) => a.ts-b.ts),
+    moves: parts.moves ? docsOf(parts.moves).map(toMove).sort((a,b) => a.ts-b.ts) : [], movesOff: !parts.moves,
     closings: docsOf(parts.closings).map(toClosing).sort((a,b) => a.date < b.date ? -1 : 1),
     members: docsOf(parts.members).sort(byCreated).map(toMember),
     loadedFrom, fetchedDays: [],
@@ -119,6 +126,14 @@ const api = {
       const ws = d.ref.parent.parent.id, w = await W(ws).get().catch(() => null);
       return {workspaceId:ws, name:(w && w.exists && w.get('name')) || 'Shop', role:d.get('role'), status:d.get('status')};
     }));
+  },
+  /* while someone waits for approval: calls onActive(workspaceId) as soon as an owner approves them */
+  watchApproval(userId, onActive){
+    api.unsubscribe();
+    unsubs.push(fdb.collectionGroup('members').where('uid', '==', userId).onSnapshot(snap => {
+      const ok = snap.docs.find(d => d.get('status')==='active');
+      if (ok) onActive(ok.ref.parent.parent.id);
+    }, err => console.warn('Approval check stopped', err)));
   },
   /* the caller becomes the owner; comes with one business and 4 payment methods */
   async createShop(name, storeName, prefix){
@@ -171,16 +186,19 @@ const api = {
       closings: col(ws, 'closings'), members: col(ws, 'members'),
       recent: col(ws, 'sales').where('ts', '>=', +since),
       unpaid: col(ws, 'sales').where('unpaid', '==', true),
+      moves: col(ws, 'stockMoves').where('ts', '>=', +since),
     };
     const parts = {}, need = Object.keys(sources).length;
     return new Promise((resolve, reject) => {
       let ready = false;
-      for (const [k, ref] of Object.entries(sources)) unsubs.push(ref.onSnapshot(snap => {
-        parts[k] = snap;
+      const update = () => {
         if (Object.keys(parts).length < need) return;
         latest = () => assembleShop(ws, parts, loadedFrom);
         if (!ready) { ready = true; resolve(latest()); } else onChange(latest());
-      }, err => {
+      };
+      for (const [k, ref] of Object.entries(sources)) unsubs.push(ref.onSnapshot(snap => { parts[k] = snap; update(); }, err => {
+        // stock history is new: a shop whose rules weren't republished still opens, without it
+        if (k==='moves') { console.warn('Stock history is off until firebase/firestore.rules is published', err); parts.moves = null; return update(); }
         if (!ready) { api.unsubscribe(); reject(err); }
         else if (err.code==='permission-denied') { api.unsubscribe(); onChange(null); }
         else console.warn('Live update stopped', err);
@@ -191,14 +209,15 @@ const api = {
   currentShop: () => latest ? latest() : null,
   unsubscribe(){ unsubs.forEach(f => f()); unsubs = []; latest = null; },
 
-  /* one older day for History */
-  async salesForDay(ws, key){
-    const a = new Date(key + 'T00:00'), b = new Date(a); b.setDate(b.getDate() + 1);
-    const snap = await col(ws, 'sales').where('ts', '>=', +a).where('ts', '<', +b).get();
-    return docsOf(snap).map(toSale).sort((x,y) => x.ts-y.ts);
+  /* sales or stock moves from older days (`from` to `to` inclusive), for History and Reports */
+  async between(ws, name, from, to){
+    const a = new Date(from + 'T00:00'), b = new Date(to + 'T00:00'); b.setDate(b.getDate() + 1);
+    const snap = await col(ws, name).where('ts', '>=', +a).where('ts', '<', +b).get();
+    return docsOf(snap).map(name==='sales' ? toSale : toMove).sort((x,y) => x.ts-y.ts);
   },
-  /* every sale ever, for backups */
+  /* every sale ever, and all stock history, for backups */
   allSales: async ws => docsOf(await col(ws, 'sales').get()).map(toSale).sort((a,b) => a.ts-b.ts),
+  allMoves: ws => col(ws, 'stockMoves').get().then(s => docsOf(s).map(toMove).sort((a,b) => a.ts-b.ts), () => []),
 
   /* ---------- businesses (stores) ---------- */
   async addStore(ws, name, prefix){
@@ -214,22 +233,23 @@ const api = {
     }
     await col(curWs(), 'stores').doc(id).update(patch);
   },
-  /* takes the business's products and closings with it; refused if it has sales */
+  /* takes the business's products, stock history and closings with it; refused if it has sales */
   async deleteStore(id){
     const ws = curWs();
     if (!(await col(ws, 'sales').where('storeId', '==', id).limit(1).get()).empty) throw new Error('This business has recorded sales, so it can’t be deleted. Rename it instead.');
-    const [prods, closes] = await Promise.all([col(ws, 'products').where('storeId', '==', id).get(), col(ws, 'closings').where('storeId', '==', id).get()]);
-    await inBatches([...prods.docs, ...closes.docs].map(d => d.ref), (b, ref) => b.delete(ref));
+    const [prods, closes, moves] = await Promise.all([col(ws, 'products').where('storeId', '==', id).get(), col(ws, 'closings').where('storeId', '==', id).get(),
+      col(ws, 'stockMoves').where('storeId', '==', id).get().catch(() => ({docs:[]}))]);
+    await inBatches([...prods.docs, ...closes.docs, ...moves.docs].map(d => d.ref), (b, ref) => b.delete(ref));
     await col(ws, 'stores').doc(id).delete();
   },
 
   /* ---------- payment methods ---------- */
   async addMethod(ws, m){
-    const ref = col(ws, 'methods').doc(), row = {name:m.name, kind:m.kind, active:m.active!==false, createdAt:Date.now()};
+    const ref = col(ws, 'methods').doc(), row = {name:m.name, kind:m.kind, active:m.active!==false, qr:m.qr || null, account:m.account || '', createdAt:Date.now()};
     await ref.set(row);
     return toMethod({id:ref.id, ...row});
   },
-  updateMethod: (id, m) => col(curWs(), 'methods').doc(id).update({name:m.name, kind:m.kind, active:m.active}),
+  updateMethod: (id, m) => col(curWs(), 'methods').doc(id).update({name:m.name, kind:m.kind, active:m.active, qr:m.qr || null, account:m.account || ''}),
   async deleteMethod(id){
     const ws = curWs();
     if (!(await col(ws, 'sales').where('methodId', '==', id).limit(1).get()).empty) throw new Error('This method is used in past sales. Turn it off instead so old receipts still show it.');
@@ -244,12 +264,52 @@ const api = {
     await inBatches(rows, (b, {id, ...row}) => b.set(col(ws, 'products').doc(id), row));
     return rows.map(toProduct);
   },
-  async updateProduct(id, p){
-    const ref = col(curWs(), 'products').doc(id);
-    await ref.update(productDoc(p));
+  /* stock is only written when {stock:true}: otherwise a sale on another phone a moment ago could be undone */
+  async updateProduct(id, p, {stock = false} = {}){
+    const ref = col(curWs(), 'products').doc(id), patch = productDoc(p);
+    if (!stock) delete patch.stock;
+    await ref.update(patch);
     return toProduct({id, ...(await ref.get()).data()});
   },
   deleteProduct: id => col(curWs(), 'products').doc(id).delete(),
+
+  /* ---------- stock ---------- */
+  /* Owner: receives a delivery (kind 'restock'), or corrects stock by hand ('adjust' adds or removes, 'count' sets what was counted).
+     One transaction reads each product's stock, changes it and logs the change in stockMoves, so it can't clash with a sale.
+     lines: [{pid, qty}] (change; deliveries may add cost per unit) or [{pid, count}] (counted on hand).
+     A product that wasn't tracked starts being tracked from what was received or counted. */
+  moveStock({store, kind, lines, supplier, ref, note, reason, updateCost, byName}){
+    const ws = curWs(), me = uid(), byPid = new Map();
+    for (const l of lines || []) {   // the same product twice adds up
+      const had = byPid.get(l.pid);
+      byPid.set(l.pid, had && l.count==null ? {...had, qty:r2(+had.qty + +l.qty), cost:l.cost ?? had.cost} : {...l});
+    }
+    if (!byPid.size) return Promise.reject(new Error('Add at least one item.'));
+    return fdb.runTransaction(async tx => {
+      const want = [...byPid.values()], snaps = await Promise.all(want.map(l => tx.get(col(ws, 'products').doc(l.pid))));
+      const items = snaps.map((p, i) => {
+        const l = want[i];
+        if (!p.exists || p.get('storeId')!==store) throw new Error('A product in this list was deleted. Remove it and try again.');
+        const before = p.get('stock'), base = before==null ? 0 : +before, after = r2(l.count!=null ? +l.count : base + +l.qty);
+        if (!isFinite(after)) throw new Error('Enter a quantity for ' + p.get('name') + '.');
+        if (after < 0) throw new Error(`${p.get('name')} can’t go below zero. Only ${base} ${p.get('unit')} in stock.`);
+        const cost = l.cost==null || l.cost==='' || isNaN(l.cost) ? null : r2(+l.cost);
+        tx.update(p.ref, kind==='restock' && updateCost && cost!=null ? {stock:after, cost} : {stock:after});
+        return {pid:p.id, name:p.get('name'), unit:p.get('unit'), qty:r2(after - base), cost, before: before==null ? null : base, after};
+      });
+      const doc = col(ws, 'stockMoves').doc(), row = {
+        storeId:store, kind, ts:Date.now(), items, total:r2(items.reduce((a, it) => a + (it.cost || 0) * Math.max(0, it.qty), 0)),
+        supplier:(supplier || '').trim(), ref:(ref || '').trim(), note:(note || '').trim(), reason:reason || '', byName:byName || '', byUser:me,
+      };
+      tx.set(doc, row);
+      return toMove({id:doc.id, ...row});
+    });
+  },
+  /* restoring a backup: puts old stock history back as it was (stock itself isn't touched) */
+  async insertMoves(ws, rows){
+    const me = uid();
+    await inBatches(rows, (b, {id, ...r}) => b.set(col(ws, 'stockMoves').doc(id), {...r, byUser:me}));
+  },
 
   /* ---------- sales ---------- */
   /* One transaction gives the next receipt number and takes items out of stock,

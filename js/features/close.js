@@ -21,8 +21,8 @@ function viewClose(){
     <div class="card panel" style="display:grid;gap:12px;align-content:start" id="closeOut">${closeOut(cash)}</div>
   </div>
   <div class="card panel" style="margin-top:16px"><h3>Previous closings</h3>
-    ${closings.length?`<div class="tbl-wrap"><table style="min-width:480px"><thead><tr><th>Date</th><th class="amt">Expected</th><th class="amt">Counted</th><th class="amt">Difference</th></tr></thead><tbody>
-    ${closings.map(c=>`<tr style="cursor:default"><td>${fmtDate(c.date)}</td><td class="amt">${money(c.expected)}</td><td class="amt">${money(c.counted)}</td><td class="amt" style="color:${c.diff<0?'var(--red)':'inherit'}">${c.diff>0?'+':c.diff<0?'−':''}${money(Math.abs(c.diff))}</td></tr>`).join('')}</tbody></table></div>`
+    ${closings.length?`<div class="tbl-wrap"><table class="rtable r3"><thead><tr><th>Date</th><th class="amt">Expected</th><th class="amt">Counted</th><th class="amt">Difference</th></tr></thead><tbody>
+    ${closings.map(c=>`<tr><td class="main">${fmtDate(c.date)}</td><td class="amt" data-label="Expected">${money(c.expected)}</td><td class="amt" data-label="Counted">${money(c.counted)}</td><td class="amt" data-label="Difference" style="color:${c.diff<0?'var(--red)':'inherit'}">${c.diff>0?'+':c.diff<0?'−':''}${money(Math.abs(c.diff))}</td></tr>`).join('')}</tbody></table></div>`
     :'<p class="muted" style="margin:0">No closings saved yet. Save one at the end of each business day.</p>'}
   </div>`;
 }

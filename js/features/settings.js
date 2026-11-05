@@ -9,12 +9,13 @@ function viewSettings(){
       <label class="field">Business name<input id="bName" value="${esc(c.business)}" maxlength="40"></label>
       <div class="row2">
         <label class="field">Currency symbol<input id="bCur" value="${esc(c.currency)}" maxlength="4" placeholder="e.g. $, €, ₱"></label>
-        <label class="field">Number & date format<select id="bLoc">${LOCALES.map(([k,v])=>`<option value="${k}" ${k===c.locale?'selected':''}>${v}</option>`).join('')}</select></label>
+        <label class="field"><span>Country <span class="hint">sets currency &amp; number format</span></span><select id="bLoc">${LOCALES.map(([k,v])=>`<option value="${k}" ${k===c.locale?'selected':''}>${v}</option>`).join('')}</select></label>
       </div>
       <div class="row2">
         <label class="field"><span>Low-stock alert <span class="hint">at or below</span></span><input id="bLow" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${esc(c.lowStock)}"></label>
         <label class="field"><span>Starting cash <span class="hint">default for Close the day</span></span><input id="bFloat" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${esc(c.float)}"></label>
       </div>
+      <label class="field"><span>Restock suggestions cover <span class="hint">days of sales, at the last 30 days’ pace</span></span><input id="bCover" type="text" inputmode="numeric" data-num="0" autocomplete="off" value="${esc(c.coverDays || 14)}"></label>
       <p class="note">Preview: ${esc(money(1234.5))} · ${fmtDate(todayKey())}, ${fmtTime(Date.now())}</p>
       <p class="err" id="bErr" role="alert"></p>
       <div><button class="btn primary" type="submit">Save business details</button></div>
@@ -30,9 +31,9 @@ function viewSettings(){
 
     <div class="card panel set-card">
       <div class="sec-head" style="margin:0"><h3 style="margin:0">Payment methods</h3><button class="btn sm" data-act="newMethod">+ Add method</button></div>
-      <p class="muted" style="margin:0;font-size:14px">The type decides what the Sell screen asks for: change for cash, a reference no. for digital, a customer name for pay later.</p>
+      <p class="muted" style="margin:0;font-size:14px">The type decides what the Sell screen asks for: change for cash, a reference no. for digital, a customer name for pay later. Digital methods can also hold a QR code (GCash, Maya, BPI, BDO, InstaPay) for customers to scan.</p>
       <ul class="set-list">${db.methods.map(m=>`
-        <li class="${m.active===false?'dim':''}"><div><strong>${esc(m.name)}</strong> <span class="pill ${KINDS[m.kind].pill}">${KINDS[m.kind].label}</span>${m.active===false?' <span class="pill p-paid">Off</span>':''}<small>${used(m.id)?'Used in past sales':'Not used yet'}</small></div>
+        <li class="${m.active===false?'dim':''}"><div><strong>${esc(m.name)}</strong> <span class="pill ${KINDS[m.kind].pill}">${KINDS[m.kind].label}</span>${m.active===false?' <span class="pill p-paid">Off</span>':''}<small>${used(m.id)?'Used in past sales':'Not used yet'}${m.kind==='digital'&&m.qr?' · QR code added':''}</small></div>
           <button class="btn sm" data-act="editMethod" data-id="${m.id}">Edit</button></li>`).join('')}</ul>
     </div>
 
@@ -73,19 +74,64 @@ function methodModal(){
     <fieldset class="kinds"><legend class="eyebrow">Type</legend>
       ${Object.entries(KINDS).map(([k,v])=>`<label class="check"><input type="radio" name="mKind" value="${k}" ${k===kind?'checked':''}><span><strong>${v.label}</strong><br><span class="muted" style="font-size:13px">${v.help}</span></span></label>`).join('')}
     </fieldset>
+    <div id="mQrBox" class="qr-edit" ${kind==='digital'?'':'hidden'}>
+      <div class="eyebrow">QR code for customers (optional)</div>
+      <p class="muted" style="margin:0;font-size:13px">In your GCash, Maya or bank app, open “Receive money” or “My QR”, save or screenshot the QR, and upload it here. Staff can then show it to customers on the Sell screen.</p>
+      <div id="mQrPrev">${qrEditor(state.modal.qr!==undefined ? state.modal.qr : m && m.qr)}</div>
+      <input type="file" id="mQrFile" accept="image/*" hidden>
+      <label class="field"><span>Account name and number <span class="hint">Optional. Shown under the QR</span></span><input id="mAcct" value="${m?esc(m.account):''}" maxlength="60" placeholder="e.g. Juan D. · 0917 123 4567"></label>
+    </div>
     <label class="check"><input type="checkbox" id="mActive" ${!m||m.active!==false?'checked':''}><span>Show on the Sell screen</span></label>
     <p class="err" id="mErr" role="alert"></p>
     <div class="actions"><button class="btn primary" type="submit">${m?'Save changes':'Add method'}</button>${m?`<button type="button" class="btn" data-act="delMethod" data-confirm="Tap again to delete">Delete</button>`:''}</div>
   </form>`;
 }
+/* the QR preview and its buttons inside the payment method form; redrawn on its own so typed fields stay */
+function qrEditor(qr){
+  return `${qr?`<img class="qr-img" src="${esc(qr)}" alt="QR code preview">`:''}
+    <div class="actions" style="margin:0"><button type="button" class="btn sm" data-act="pickQr">${qr?'Replace QR image':'Upload QR image'}</button>${qr?'<button type="button" class="btn sm" data-act="rmQr">Remove QR</button>':''}</div>`;
+}
 
 /* ---------- actions ---------- */
+/* Shrinks a QR picture so it fits inside the method's document (Firestore allows 1 MB per document) */
+function qrDataUrl(file){
+  return new Promise((ok, bad) => {
+    if (!/^image\//.test(file.type)) return bad(new Error('Choose an image file, like a PNG or JPG.'));
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const s = Math.min(1, 900 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width*s); c.height = Math.round(img.height*s);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+      let out = c.toDataURL('image/png');
+      if (out.length > 350000) out = c.toDataURL('image/jpeg', .9);
+      if (out.length > 700000) return bad(new Error('That image is too large. Crop it closer to the QR code and try again.'));
+      ok(out);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('That file couldn’t be opened as an image.')); };
+    img.src = url;
+  });
+}
+async function loadQr(input){
+  const file = input.files[0]; input.value = '';
+  if (!file) return;
+  try { state.modal.qr = await qrDataUrl(file); $('#mErr').textContent = ''; }
+  catch (err) { $('#mErr').textContent = friendly(err); return; }
+  $('#mQrPrev').innerHTML = qrEditor(state.modal.qr);
+}
+function removeQr(){
+  state.modal.qr = null; $('#mQrPrev').innerHTML = qrEditor(null);
+  return false;
+}
+
 async function saveBiz(e){
   const errEl = $('#bErr'), err = m => { errEl.textContent = m; return false; };
   const business = $('#bName').value.trim(), currency = $('#bCur').value.trim(), low = $('#bLow').value, fl = $('#bFloat').value;
   if (!business) return err('Enter the business name.');
   if (!currency) return err('Enter a currency symbol.');
-  const settings = {...db.settings, business, currency, locale: $('#bLoc').value, lowStock: low==='' ? 0 : Math.max(0, num(low)||0), float: fl==='' ? 0 : Math.max(0, num(fl)||0)};
+  const cover = num($('#bCover').value);
+  if (!(cover >= 1 && cover <= 180)) return err('Restock suggestions can cover 1 to 180 days.');
+  const settings = {...db.settings, business, currency, locale: $('#bLoc').value, lowStock: low==='' ? 0 : Math.max(0, num(low)||0), float: fl==='' ? 0 : Math.max(0, num(fl)||0), coverDays: Math.round(cover)};
   if (!await attempt(() => api.saveSettings(db.workspace.id, settings), {btn:e.submitter, errEl})) return false;
   db.settings = settings; db.workspace.name = business; state.float = fmtNum(settings.float);
   toast('Business details saved');
@@ -107,7 +153,7 @@ async function saveStore(e){
     db.products[created.id] = from ? await api.addProducts(db.workspace.id, created.id, db.products[from].map(p => ({...p, id:null, created_at:null, stock: p.stock==null ? null : 0}))) : [];
   }, {btn:e.submitter, errEl});
   if (!ok) return false;
-  if (created) Object.assign(state, {store:created.id, cart:[], lastId:null, dashDate:null, cat:'all', sellQ:'', prodQ:'', prodF:'all', view: db.products[created.id].length ? 'sell' : 'products'});
+  if (created) Object.assign(state, {store:created.id, cart:[], lastId:null, dashDate:null, cat:'all', sellQ:'', invQ:'', invF:'all', invCat:'all', view: db.products[created.id].length ? 'sell' : 'inventory'});
   state.modal = null;
   toast(s ? 'Saved ' + name : name + ' created' + (db.products[state.store].length ? '' : '. Add its products here.'));
 }
@@ -124,13 +170,14 @@ async function deleteStore(el){
 async function saveMethod(e){
   const m = state.modal.id ? db.methods.find(x=>x.id===state.modal.id) : null, errEl = $('#mErr'), err = t => { errEl.textContent = t; return false; };
   const name = $('#mName').value.trim(), kind = (document.querySelector('input[name=mKind]:checked')||{}).value, active = $('#mActive').checked;
+  const qr = state.modal.qr!==undefined ? state.modal.qr : (m && m.qr) || null, account = $('#mAcct').value.trim();
   if (!name) return err('Enter a name.');
   if (db.methods.some(x => x.name.toLowerCase()===name.toLowerCase() && x!==m)) return err('A payment method with that name already exists.');
   if (!active && !db.methods.some(x => x!==m && x.active!==false)) return err('Keep at least one payment method turned on.');
   if (m && m.kind!==kind && db.sales.some(s=>s.method===m.id)) return err('This method is used in past sales, so its type can’t change. Add a new method instead.');
   const ok = await attempt(async () => {
-    if (m) { await api.updateMethod(m.id, {name, kind, active}); Object.assign(m, {name, kind, active}); }
-    else db.methods.push(await api.addMethod(db.workspace.id, {name, kind, active}));
+    if (m) { await api.updateMethod(m.id, {name, kind, active, qr, account}); Object.assign(m, {name, kind, active, qr, account}); }
+    else db.methods.push(await api.addMethod(db.workspace.id, {name, kind, active, qr, account}));
   }, {btn:e.submitter, errEl});
   if (!ok) return false;
   state.modal = null; toast(m ? 'Saved ' + name : name + ' added');

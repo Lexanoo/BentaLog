@@ -1,39 +1,5 @@
-/* Products: list, add / edit form, hide, duplicate, delete with undo. One list per business tab. */
+/* Products: the add / edit form, hide, duplicate, delete with undo. One list per business tab; the list itself is on Inventory. */
 
-function viewProducts(){
-  const list = products(), tracked = list.filter(p=>p.stock!=null), cats = categories();
-  const low = tracked.filter(p=>stockState(p)==='low').length, out = tracked.filter(p=>stockState(p)==='out').length;
-  const opts = [['all','All products'],['active','On Sell screen'],['hidden','Hidden'],['low','Low or out of stock'], ...cats.map(c=>['cat:'+c, 'Category: '+c])];
-  return `<div class="sec-head"><h2>Products · ${esc(store().name)}</h2><button class="btn primary" data-act="newProduct">+ Add product</button></div>
-  <div class="kpis" style="margin-top:0">
-    <div class="card kpi"><div class="eyebrow">Products</div><div class="v">${list.length}</div></div>
-    <div class="card kpi"><div class="eyebrow">On Sell screen</div><div class="v">${list.filter(p=>p.active!==false).length}</div></div>
-    <div class="card kpi"><div class="eyebrow">Low stock</div><div class="v" style="color:${low?'var(--gold)':'inherit'}">${low}</div></div>
-    <div class="card kpi"><div class="eyebrow">Out of stock</div><div class="v" style="color:${out?'var(--red)':'inherit'}">${out}</div></div>
-  </div>
-  <div class="filters f2">
-    <label class="field q">Search<input id="pQ" placeholder="Name, category or SKU" value="${esc(state.prodQ)}"></label>
-    <label class="field">Show<select id="pF">${opts.map(([k,v])=>`<option value="${esc(k)}" ${state.prodF===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
-  </div>
-  <div class="card" id="pList">${prodRows()}</div>
-  <p class="notice">Stock goes down automatically when a sale is recorded, and back up when a sale is voided. Leave stock blank for items you don't count. Each business has its own product list. Switch businesses with the tabs at the top.</p>`;
-}
-function prodRows(){
-  const q = state.prodQ.trim().toLowerCase(), f = state.prodF;
-  const rows = products().filter(p => (!q || [p.name, p.category, p.sku].some(v => (v||'').toLowerCase().includes(q))) &&
-    (f==='all' || (f==='active' && p.active!==false) || (f==='hidden' && p.active===false) || (f==='low' && ['low','out'].includes(stockState(p))) || f==='cat:'+p.category));
-  if (!products().length) return `<div class="empty" style="padding:32px 16px;display:grid;gap:12px;justify-items:center"><strong style="color:var(--ink);font-size:16px">${esc(store().name)} has no products yet</strong><span>Add what this business sells: name, price, and how it's sold (per piece, kg, hour…).</span><button class="btn primary" data-act="newProduct">+ Add the first product</button></div>`;
-  if (!rows.length) return `<div class="empty" style="padding:28px">No products match.</div>`;
-  return `<div class="tbl-wrap"><table class="rtable"><thead><tr><th>Product</th><th class="amt">Price</th><th>Stock</th><th>Status</th><th></th></tr></thead><tbody>
-    ${rows.map(p=>{ const st = stockState(p), hidden = p.active===false; return `<tr class="${hidden?'dim':''}">
-      <td class="main"><strong>${esc(p.name)}</strong>${p.category||p.sku?`<small class="muted" style="display:block;font-size:12px">${[p.category, p.sku && 'SKU '+p.sku].filter(Boolean).map(esc).join(' · ')}</small>`:''}</td>
-      <td class="amt" data-label="Price">${money(p.price)} <span class="muted" style="font-family:var(--f-body)">/ ${esc(p.unit)}</span></td>
-      <td data-label="Stock">${p.stock==null?'<span class="muted">Not tracked</span>':`<span class="mono">${fmtQty(p.stock,p.unit)}</span> ${st==='out'?'<span class="pill p-void">Out</span>':st==='low'?'<span class="pill p-late">Low</span>':''}`}</td>
-      <td data-label="Status">${hidden?'<span class="pill p-paid">Hidden</span>':'<span class="pill p-cash">On sale</span>'}</td>
-      <td class="act"><button class="btn sm" data-act="editProduct" data-id="${p.id}">Edit</button><button class="btn sm" data-act="toggleProduct" data-id="${p.id}">${hidden?'Show':'Hide'}</button><button class="btn sm" data-act="delProductRow" data-id="${p.id}" data-confirm="Confirm delete">Delete</button></td>
-    </tr>`}).join('')}
-  </tbody></table></div>`;
-}
 function productModal(){
   const p = state.modal.id ? findProduct(state.modal.id) : null, step = p ? p.step : 1;
   const units = [...new Set([...UNITS, ...products().map(x=>x.unit)])];
@@ -48,17 +14,30 @@ function productModal(){
     </div>
     <datalist id="catList">${categories().map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
     <div class="row2">
-      <label class="field">Price (${esc(cfg().currency)})<input id="pPrice" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p?p.price:''}" placeholder="0.00"></label>
+      <label class="field">Selling price (${esc(cfg().currency)})<input id="pPrice" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p?p.price:''}" placeholder="0.00"></label>
+      <label class="field"><span>Cost price <span class="hint">Optional, for profit</span></span><input id="pCost" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p&&p.cost!=null?p.cost:''}" placeholder="What you pay"></label>
+    </div>
+    <p class="margin-out" id="pMargin">${marginOut(p ? p.price : NaN, p && p.cost!=null ? p.cost : NaN)}</p>
+    <div class="row2">
       <label class="field"><span>Sold per <span class="hint">pc, kg, hour…</span></span><input id="pUnit" list="unitList" value="${esc(p ? p.unit : 'pc')}" maxlength="12"></label>
+      <label class="field">Quantity can be sold in<select id="pStep">${STEPS.map(([v,l])=>`<option value="${v}" ${v===step?'selected':''}>${l}</option>`).join('')}</select></label>
     </div>
     <datalist id="unitList">${units.map(u=>`<option value="${esc(u)}">`).join('')}</datalist>
-    <label class="field">Quantity can be sold in<select id="pStep">${STEPS.map(([v,l])=>`<option value="${v}" ${v===step?'selected':''}>${l}</option>`).join('')}</select></label>
-    <label class="field"><span>Stock on hand <span class="hint">Leave blank if you don't count it</span></span><input id="pStock" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p&&p.stock!=null?p.stock:''}" placeholder="Not tracked"></label>
-    <div class="qadj" aria-label="Adjust stock">${[-10,-1,1,10].map(v=>`<button type="button" class="btn" data-act="stockAdj" data-v="${v}">${v>0?'+':'−'}${Math.abs(v)}</button>`).join('')}<span class="muted" style="font-size:12px;align-self:center">Quick adjust, e.g. for new deliveries</span></div>
+    <div class="row2">
+      <label class="field"><span>Stock on hand <span class="hint">Blank if you don't count it</span></span><input id="pStock" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p&&p.stock!=null?p.stock:''}" placeholder="Not tracked"></label>
+      <label class="field"><span>Low-stock alert at <span class="hint">Blank = ${esc(fmtNum(+cfg().lowStock||0))} (Settings)</span></span><input id="pReorder" type="text" inputmode="decimal" data-num="2" autocomplete="off" value="${p&&p.reorder!=null?p.reorder:''}" placeholder="${esc(fmtNum(+cfg().lowStock||0))}"></label>
+    </div>
+    <div class="qadj" aria-label="Adjust stock">${[-10,-1,1,10].map(v=>`<button type="button" class="btn" data-act="stockAdj" data-v="${v}">${v>0?'+':'−'}${Math.abs(v)}</button>`).join('')}<span class="muted" style="font-size:12px;align-self:center">${p ? 'A change here is logged as a stock count. For deliveries, use Receive stock.' : 'Quick adjust'}</span></div>
     <label class="check"><input type="checkbox" id="pActive" ${!p||p.active!==false?'checked':''}><span>Show on the Sell screen</span></label>
     <p class="err" id="mErr" role="alert"></p>
     <div class="actions"><button class="btn primary" type="submit">${p?'Save changes':'Add product'}</button>${p?`<button type="button" class="btn" data-act="dupProduct">Duplicate</button><button type="button" class="btn" data-act="delProduct" data-confirm="Tap again to delete">Delete product</button>`:''}</div>
   </form>`;
+}
+/* "Profit ₱6.00 per pc · 30% margin", updated as the prices are typed */
+function marginOut(price, cost){
+  if (!(price > 0) || !(cost >= 0)) return '';
+  const m = (price - cost) / price;
+  return `<span class="${m < 0 ? 'txt-bad' : ''}">${m < 0 ? 'Loss' : 'Profit'} <b>${money(Math.abs(price - cost))}</b> each · ${fmtPct(m)} margin</span>`;
 }
 function productStats(p){
   const since = Date.now() - 30*864e5; let q = 0, v = 0, last = 0;
@@ -71,17 +50,23 @@ function productStats(p){
 async function saveProduct(e){
   const p = state.modal.id ? findProduct(state.modal.id) : null, errEl = $('#mErr'), err = m => { errEl.textContent = m; return false; };
   const name = $('#pName').value.trim(), price = num($('#pPrice').value), unit = $('#pUnit').value.trim().toLowerCase(), sv = $('#pStock').value.trim();
-  const sku = $('#pSku').value.trim(), category = $('#pCat').value.trim();
+  const sku = $('#pSku').value.trim(), category = $('#pCat').value.trim(), cv = $('#pCost').value.trim(), rv = $('#pReorder').value.trim();
   if (!name) return err('Enter a product name.');
   if (products().some(x => x.name.toLowerCase()===name.toLowerCase() && x!==p)) return err('A product with that name already exists in this business.');
   if (sku && products().some(x => (x.sku||'').toLowerCase()===sku.toLowerCase() && x!==p)) return err('Another product already uses that SKU.');
   if (!(price > 0)) return err('Enter a price above ' + money0(0) + '.');
+  if (cv!=='' && !(num(cv) >= 0)) return err('The cost price can’t be negative.');
   if (!unit) return err('Enter what the product is sold per, such as pc or kg.');
   if (sv!=='' && !(num(sv) >= 0)) return err('Stock can’t be negative.');
-  const data = {name, category, sku, price:r2(price), unit, step:+$('#pStep').value, stock: sv==='' ? null : r2(num(sv)), active: $('#pActive').checked};
+  if (rv!=='' && !(num(rv) >= 0)) return err('The low-stock alert can’t be negative.');
+  const data = {name, category, sku, price:r2(price), cost: cv==='' ? null : r2(num(cv)), unit, step:+$('#pStep').value,
+    stock: sv==='' ? null : r2(num(sv)), reorder: rv==='' ? null : r2(num(rv)), active: $('#pActive').checked};
+  // on an existing product a new stock figure is saved as a stock count, so it shows in its stock history
+  const counted = p && data.stock!=null && data.stock!==p.stock && !db.movesOff;
   const ok = await attempt(async () => {
     if (p) {
-      Object.assign(p, await api.updateProduct(p.id, data));
+      Object.assign(p, await api.updateProduct(p.id, data, {stock: !counted && data.stock!==p.stock}));
+      if (counted) applyMove(await api.moveStock({store:state.store, kind:'count', lines:[{pid:p.id, count:data.stock}], reason:'Edited in product form', byName:me.name}));
       state.cart.forEach(l => { if (l.pid===p.id) Object.assign(l, {name, price:data.price, unit, step:data.step}); });
     } else products().push(...await api.addProducts(db.workspace.id, state.store, [data]));
   }, {btn:e.submitter, errEl});

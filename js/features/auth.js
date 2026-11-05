@@ -18,7 +18,7 @@ function viewSetup(){
 }
 
 function viewAuth(){
-  const t = state.authTab;
+  const t = state.authTab, invite = savedJoinCode();
   const tabs = `<div class="seg auth-tabs" role="group" aria-label="Account">
       <button data-act="authTab" data-v="login" aria-pressed="${t==='login'}">Sign in</button>
       <button data-act="authTab" data-v="signup" aria-pressed="${t==='signup'}">Create account</button>
@@ -36,7 +36,7 @@ function viewAuth(){
         <button class="btn primary record" type="submit">Sign in</button>
       </form>`,
     signup: `<form id="signupForm" class="auth-form" novalidate>
-        <div><h2>Create your account</h2><p class="muted lede">Then set up your shop, or join one with an invite code.</p></div>
+        <div><h2>Create your account</h2><p class="muted lede">${invite ? 'Then the owner approves you and the shop opens.' : 'Then set up your shop, or join one with an invite code.'}</p></div>
         ${google}
         <label class="field">Full name<input id="sName" autocomplete="name" maxlength="60"></label>
         <label class="field">Email<input id="sEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"></label>
@@ -62,11 +62,12 @@ function viewAuth(){
       <p>Sales recording & monitoring for any shop, stall or branch.</p>
       <ul class="auth-points"><li>Record every sale in a few taps</li><li>See daily totals, unpaid accounts and best sellers</li><li>Your team signs in on their own phones, synced in real time</li></ul>
     </div>
-    <div class="card auth-card">${t==='login'||t==='signup' ? tabs : ''}${forms[t] || forms.login}</div>
+    <div class="card auth-card">${invite && t!=='forgot' ? `<p class="invite-note"><strong>You’re invited to join a shop</strong> (code <span class="mono">${esc(invite)}</span>). ${t==='signup' ? 'Create your account' : 'Sign in'} and your request goes to the owner automatically.</p>` : ''}${t==='login'||t==='signup' ? tabs : ''}${forms[t] || forms.login}</div>
   </div>`;
 }
 
 /* ---------- actions ---------- */
+let signingUp = false;
 const authErr = m => { const e = $('#authErr'); if (e) e.textContent = m; return false; };
 
 async function doLogin(e){
@@ -84,9 +85,12 @@ async function doSignup(e){
   if (pw.length < 6) return authErr('Password must be at least 6 characters.');
   if (pw !== pw2) return authErr('The two passwords don’t match.');
   let user;
-  if (!await attempt(async () => { user = await api.signUp(name, email, pw); }, {btn:e.submitter, errEl:$('#authErr'), label:'Creating…'})) return false;
-  // Firebase signs the new account in right away (onAuth in main.js); this adds the name it didn't have yet
-  if (state.user && state.user.id===user.id) { state.user = user; if (state.phase==='onboard') rerender(); }
+  // Firebase signs the new account in before its name is saved; onAuth waits so a join request carries the name
+  signingUp = true;
+  const ok = await attempt(async () => { user = await api.signUp(name, email, pw); }, {btn:e.submitter, errEl:$('#authErr'), label:'Creating…'});
+  signingUp = false;
+  if (ok) state.user = user;
+  if (state.user) await enterShop();   // also when only the name step failed: the account exists and is signed in
   return false;
 }
 
@@ -103,7 +107,7 @@ async function doForgot(e){
 }
 
 async function logout(){
-  api.unsubscribe(); await api.signOut();
+  entering++; api.unsubscribe(); await api.signOut();   // cancels a shop that is still loading
   me = null; db = emptyDb();
   Object.assign(state, {phase:'auth', authTab:'login', authMsg:'', cart:[], modal:null, openId:null, lastId:null, view:'sell'});
   rerender();

@@ -7,7 +7,8 @@ const cfg = () => db.settings;
 const loc = () => cfg().locale || undefined;
 const money = n => cfg().currency + (+n).toLocaleString(loc(),{minimumFractionDigits:2,maximumFractionDigits:2});
 const money0 = n => Number.isInteger(+n) ? cfg().currency + (+n).toLocaleString(loc()) : money(n);
-const moneyShort = n => n >= 1000 ? cfg().currency + (n/1000).toLocaleString(loc(),{maximumFractionDigits:1}) + 'k' : cfg().currency + Math.round(n);
+const moneyShort = n => n >= 1e6 ? cfg().currency + (n/1e6).toLocaleString(loc(),{maximumFractionDigits:1}) + 'M'
+  : n >= 1000 ? cfg().currency + (n/1000).toLocaleString(loc(),{maximumFractionDigits:1}) + 'k' : cfg().currency + Math.round(n);
 const r2 = n => Math.round(n*100)/100;
 const pad = (n,l=2) => String(n).padStart(l,'0');
 const dayKey = ts => { const d = new Date(ts); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); };
@@ -57,13 +58,53 @@ const fmtWhen = ts => ts ? new Date(ts).toLocaleString(loc(),{month:'short',day:
 const isEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 const avatarHtml = (name, url) => url ? `<span class="avatar"><img src="${esc(url)}" alt="" referrerpolicy="no-referrer"></span>` : `<span class="avatar">${esc(initials(name))}</span>`;
 const pwInput = (id, ac) => `<span class="pw"><input id="${id}" type="password" autocomplete="${ac}"><button type="button" class="pw-toggle" data-act="pwToggle" aria-pressed="false">Show</button></span>`;
+const icon = name => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+const plural = (n, word, many) => n + ' ' + (n===1 ? word : many || word + 's');
+const fmtInt = n => Math.round(+n).toLocaleString(loc());
+const fmtPct = (f, digits=0) => (f*100).toLocaleString(loc(), {maximumFractionDigits:digits}) + '%';
+const fmtRange = (from, to) => from===to ? fmtDate(from) : fmtDate(from) + ' – ' + fmtDate(to);
+/* "▲ 12%" / "▼ 4%" against an earlier figure; nothing to compare with gives '' */
+function delta(cur, prev, label){
+  if (!prev || !isFinite(cur / prev)) return '';
+  const f = cur / prev - 1, flat = Math.abs(f) < .005;
+  return `<span class="delta ${flat ? '' : f > 0 ? 'up' : 'down'}" title="${esc(label || 'Compared with the previous period')}">${flat ? '±0%' : (f > 0 ? '▲ ' : '▼ ') + fmtPct(Math.abs(f), Math.abs(f) < .1 ? 1 : 0)}</span>`;
+}
+
+/* ---------- theme: follows the device unless someone picks light or dark (kept on this device) ---------- */
+const THEME_KEY = 'bentalog-theme';
+const savedTheme = () => { try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch(e) { return 'auto'; } };
+function applyTheme(t){ const r = document.documentElement; if (t==='light' || t==='dark') r.dataset.theme = t; else delete r.dataset.theme; }
+const isDark = () => document.documentElement.dataset.theme==='dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+function setTheme(t){
+  try { localStorage.setItem(THEME_KEY, t); } catch(e) {}
+  // the new colours sweep in as a cross-fade where the browser supports view transitions
+  if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(() => applyTheme(t));
+  else applyTheme(t);
+}
+
+/* ---------- files: CSV for spreadsheets (Excel, Google Sheets) ---------- */
+function downloadCsv(name, rows){
+  const cell = v => {
+    if (v==null) return '';
+    if (typeof v==='number') return String(v);
+    const s = /^[=+\-@\t\r]/.test(v) ? "'" + v : String(v);   // text starting with = + - @ would run as a formula
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  // BOM so Excel reads the currency symbol and accents correctly
+  const blob = new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 
 let toastT, undoFn = null;
 /* short message at the bottom; pass a function as `undo` to show an Undo button for 6 seconds */
 function toast(msg, undo){
   const t = $('#toast'); undoFn = undo || null;
   t.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button class="toast-undo" data-act="undo">Undo</button>' : '');
-  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; undoFn = null; }, undo ? 6000 : 3200);
+  // slides up, then away (styles: .toast.show); hidden only once the slide-out has finished
+  clearTimeout(toastT);
+  t.hidden = false; t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+  toastT = setTimeout(() => { t.classList.remove('show'); undoFn = null; toastT = setTimeout(() => { t.hidden = true; }, 350); }, undo ? 6000 : 3200);
 }
 
 /* first tap changes the button to "Tap again to …"; returns true on the second tap */

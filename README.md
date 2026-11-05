@@ -1,6 +1,19 @@
 # BentaLog
 
-Sales recording and monitoring for small shops. Owners and staff sign in with email or Google (Firebase Authentication); all data lives in Cloud Firestore and syncs live between devices.
+Sales, inventory and reports for small shops. Owners and staff sign in with email or Google (Firebase Authentication); all data lives in Cloud Firestore and syncs live between devices.
+
+## What it does
+
+- **Sell**: tap products into a sale, take cash, e-wallet, card or pay-later. Scan barcodes with the phone camera or a USB/Bluetooth scanner.
+- **Dashboard**: one day, 7 or 30 days, each compared with the period before (today is compared with yesterday *up to the same time*). Insights point at what to do next: restock, collect pay-later sales, save the day's closing.
+- **History**: sales for any date range, grouped by day, with search and filters (payment, unpaid, late, voided, staff), plus the **stock log** (deliveries and corrections). Export to CSV.
+- **Inventory**: stock on hand, stock value, and when each product will run out at the recent pace. Tap a product for its **stock card**: every sale, void, delivery and correction with the running balance.
+- **Restocking** (owners): **Receive stock** enters a whole delivery at once (supplier, invoice no., cost per unit). **Add what's running low** fills in suggested amounts that last *N* days (Settings). **Adjust stock** removes damaged or lost items, adds found ones, or sets a counted amount.
+- **Reports**: a **Sales report** (totals, trend, payment methods, categories, products, profit, busiest times, staff, voids) and an **Inventory report** (stock value, movement in the period, reorder list, products that aren't selling). Export CSV, or Print / Save as PDF.
+- **Search everything**: press **Ctrl K** (⌘K on a Mac) or **/** to jump to a screen, run an action, add a product to the sale or open a receipt.
+- Light and dark mode (My account → Appearance), a bottom tab bar on phones, and charts you can hover or step through with the arrow keys.
+
+Products can have a **cost price** (for profit and stock value) and their own **low-stock alert level**. Cost and profit are shown to owners only.
 
 ## 1. Set up Firebase (once)
 
@@ -29,11 +42,18 @@ The app must be opened through a web address, not by double-clicking `index.html
 
 To put it online, upload the folder to any static host (Firebase Hosting, Netlify, Vercel, GitHub Pages, Cloudflare Pages), then add that domain under **Authentication → Settings → Authorized domains**.
 
+### Updating from an earlier version
+
+Stock history (Receive stock, Adjust stock, the stock log and stock cards) is saved in a new `stockMoves` collection.
+Publish the updated [firebase/firestore.rules](firebase/firestore.rules) again (step 5, or `firebase deploy --only firestore`).
+Until then the app still opens and sells normally; Inventory shows a reminder and stock can't be received or adjusted.
+
 ## How people get in
 
 - **Owner**: create an account, then **Set up a new shop**. You become its owner, with one business tab and four payment methods (Cash, E-wallet, Card, Pay later).
 - **Staff**: create an account (or use Google), then **Join a shop** with the owner's 6-character invite code. Opening the owner's invite link fills the code in. The owner approves them under **Users**.
-- Owners can change roles, deactivate or remove people, and make a new invite code. Staff can sell and view reports; only owners can void sales, save closings, or change products, businesses, settings and users. The Firestore security rules enforce this, not just the screens.
+- Owners can change roles, deactivate or remove people, and make a new invite code. Staff can sell and view the dashboard, history, inventory and reports; only owners can void sales, save closings, receive or adjust stock, or change products, businesses, settings and users. The Firestore security rules enforce this, not just the screens.
+- Staff don't see cost prices or profit in the app. Firestore can't hide single fields, though, so someone technical could still read a product's cost from the database.
 
 ## Managing users
 
@@ -59,18 +79,26 @@ index.html              page shell; loads Firebase and the scripts below in orde
 css/styles.css          all styles
 js/config.js            your Firebase web app config (git-ignored; copy from config.example.js)
 js/core/
-  constants.js          fixed lists: payment types, units, number formats, roles
-  utils.js              money/date/number formatting, toast, error messages, attempt()
+  constants.js          fixed lists: payment types, units, number formats, roles, date ranges, icons
+  utils.js              money/date/number formatting, toast, error messages, attempt(), theme, CSV download
   state.js              db (loaded shop data), me (signed-in user), state (screen state), selectors
+  stats.js              sales and stock math: date ranges, totals, profit, sales pace, run-out days, reorder amounts
+  charts.js             line, column, heat-grid and sparkline charts, with hover and keyboard tooltips
 js/data/
   api.js                every Firebase call (sign-in, Firestore reads/writes, transactions, live updates)
   sample.js             sample sales, backup download and restore
 js/features/            one file per screen: its view and its actions
-  auth.js  onboarding.js  sell.js  dashboard.js  history.js  close.js
-  products.js  users.js  settings.js  account.js
+  auth.js  onboarding.js  sell.js  dashboard.js  history.js  close.js  users.js  settings.js  account.js
+  inventory.js          stock list, value, run-out forecast, stock card
+  restock.js            Receive stock, Adjust stock, one stock movement
+  products.js           the add / edit product form
+  reports.js            Sales report and Inventory report, CSV export
+  palette.js            Search everything (Ctrl K)
+  scan.js               barcode scanning (camera and scanner guns)
 js/app/
-  render.js             draws the current screen
-  events.js             ACTIONS table: data-act="name" on a button -> the function that runs
+  render.js             draws the current screen (top tabs on computers, bottom tab bar on phones)
+  motion.js             animations: sliding tabs, dialogs, numbers counting up
+  events.js             ACTIONS table: data-act="name" on a button -> the function that runs; keyboard shortcuts
   main.js               startup, sign-in/out flow, opening a shop, live updates
 firebase/
   firestore.rules       who can read and write what
@@ -88,10 +116,15 @@ workspaces/{shop}               name, settings, joinCode, createdBy
   members/{uid}                 uid, role, status, name, email, avatar, lastSeen
   stores/{id}                   name, prefix, seq (last receipt number)
   methods/{id}                  name, kind, active
-  products/{id}                 storeId, name, category, sku, price, unit, step, stock, active
-  sales/{receiptNo}             storeId, ts, items, total, methodId, …, unpaid
+  products/{id}                 storeId, name, category, sku, price, cost, unit, step, stock, reorder, active
+  sales/{receiptNo}             storeId, ts, items [{pid, name, price, cost, qty, unit}], total, methodId, …, unpaid
+  stockMoves/{id}               storeId, kind (restock | adjust | count), ts, items [{pid, name, unit, qty, cost, before, after}],
+                                total, supplier, ref, note, reason, byName, byUser
   closings/{storeId_day}        storeId, day, expected, counted, diff
 ```
+
+`cost` on a sale line is the product's cost price when it was sold, so profit stays right after cost prices change.
+`reorder` is a product's own low-stock alert level; blank uses the shop's default from Settings.
 
 ## Debugging tips
 
@@ -100,4 +133,6 @@ workspaces/{shop}               name, settings, joinCode, createdBy
 - **A save failed?** The error shows on screen in plain words, and the full error is in the console (`console.error`).
 - **"You don't have permission"** means the rules refused the write: the user isn't an active member or owner of that shop, or the rules weren't published. Try the request in **Firestore → Rules → Rules Playground**.
 - **Receipt numbers and stock** are handled in one Firestore transaction (`recordSale` and `voidSale` in [js/data/api.js](js/data/api.js)), so two phones can't use the same receipt number or sell stock that isn't there. Recording a sale needs an internet connection.
-- **Sales loaded at start**: the last 180 days (`salesDays` in [js/config.js](js/config.js)) plus all unpaid pay-later sales. Older days load when you pick them in Transaction history.
+- **Deliveries and stock corrections** are one transaction too (`moveStock`): it reads each product's stock, changes it and writes the `stockMoves` entry together, so it can't clash with a sale on another phone.
+- **Sales loaded at start**: the last 180 days (`salesDays` in [js/config.js](js/config.js)) plus all unpaid pay-later sales, and stock history for the same days. Older days load when History or Reports reach them.
+- **"Runs out in ~N days"** divides stock on hand by the average sold per day over the last 30 days (`velocity` and `daysLeft` in [js/core/stats.js](js/core/stats.js)).

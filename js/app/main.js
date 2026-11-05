@@ -9,41 +9,71 @@ const SHOP_KEY = 'bentalog-shop';
 
 async function onAuth(user){
   if (!user) {
-    api.unsubscribe(); me = null; db = emptyDb(); state.user = null;
+    entering++; api.unsubscribe(); me = null; db = emptyDb(); state.user = null;
     if (state.phase!=='auth') { state.phase = 'auth'; rerender(); }
     return;
   }
   const same = state.user && state.user.id===user.id;
   state.user = user;
+  if (signingUp) return;   // doSignup opens the shop once the new account has its name
   if (same && state.phase==='app') return;
   api.saveProfile();
   await enterShop();
 }
 
+/* gives up on a stalled request so the loading screen can't spin forever */
+const LOAD_LIMIT = 25000;
+const inTime = p => Promise.race([p, new Promise((_, no) => setTimeout(() =>
+  no(new Error('Loading is taking too long. Check your internet connection, then try again.')), LOAD_LIMIT))]);
+
 /* Picks a shop to open: `preferId`, else the last one used on this device, else the first. */
+let entering = 0;
 async function enterShop(preferId, view){
+  const run = ++entering;   // a newer call (e.g. approval arriving) replaces this one
   state.phase = 'loading'; rerender();
   try {
-    state.memberships = await api.myMemberships(state.user.id);
+    // came from an invite link: send the join request now, so nobody has to type the code
+    const code = savedJoinCode();
+    if (code) {
+      clearJoinCode();
+      try {
+        const res = await inTime(api.joinShop(code));
+        preferId = res.workspaceId; state.joinFail = null;
+        toast('Request sent to ' + res.name + '. The owner needs to approve it.');
+      } catch (e) { console.error(e); state.joinFail = {code, msg: friendly(e)}; }
+      if (run!==entering) return;
+    }
+    state.memberships = await inTime(api.myMemberships(state.user.id));
+    if (run!==entering) return;
     const active = state.memberships.filter(m => m.status==='active');
     let last = null; try { last = localStorage.getItem(SHOP_KEY); } catch(e) {}
     const pick = active.find(m => m.workspaceId===preferId) || active.find(m => m.workspaceId===last) || active[0];
-    if (!pick) { api.unsubscribe(); state.phase = 'onboard'; return rerender(); }
-    await openShop(pick.workspaceId, view);
+    if (!pick) {
+      state.phase = 'onboard'; rerender();
+      // waiting for an owner to approve: open the shop by itself once they do
+      if (state.memberships.some(m => m.status==='pending')) api.watchApproval(state.user.id, ws => { toast('You’re approved. Opening the shop…'); enterShop(ws); });
+      else api.unsubscribe();
+      return;
+    }
+    await inTime(openShop(pick.workspaceId, view, run));
   } catch (e) {
+    if (run!==entering) return;
     console.error(e);
+    entering++; api.unsubscribe();   // a load that finishes after the time limit is ignored
     state.phase = 'error'; state.error = friendly(e); rerender();
   }
 }
 
-async function openShop(wsId, view){
-  db = await api.watchShop(wsId, onShopChange);
+async function openShop(wsId, view, run = entering){
+  const shop = await api.watchShop(wsId, onShopChange);
+  if (run!==entering) return;
+  db = shop;
   setMe();
   try { localStorage.setItem(SHOP_KEY, wsId); } catch(e) {}
   Object.assign(state, {
     phase:'app', view: view || 'sell', store: db.stores[0] && db.stores[0].id, cart:[], method:null, tendered:'', customer:'',
-    late:false, lastId:null, dashDate:null, openId:null, modal:null, cat:'all', sellQ:'', prodQ:'', prodF:'all',
-    histDate: todayKey(), float: fmtNum(db.settings.float), counted:'',
+    late:false, lastId:null, dashDate:null, openId:null, modal:null, cat:'all', sellQ:'', invQ:'', invF:'all', invCat:'all', restock:null,
+    histR:'today', histQ:'', histM:'all', histS:'all', float: fmtNum(db.settings.float), counted:'',
   });
   api.touch(wsId);
   rerender();
@@ -70,9 +100,10 @@ function applyShop(fresh){
   if (!db.workspace || !state.user || fresh.workspace.id!==db.workspace.id) return;
   const mine = fresh.members.find(m => m.id===state.user.id);
   if (!mine || mine.status!=='active') return lostAccess();   // the owner removed or turned off this user
-  // keep older days that History fetched on request
-  const have = new Set(fresh.sales.map(s => s.uuid));
+  // keep older days that History and Reports fetched on request
+  const have = new Set(fresh.sales.map(s => s.uuid)), haveMoves = new Set(fresh.moves.map(m => m.id));
   fresh.sales = db.sales.filter(s => dayKey(s.ts) < fresh.loadedFrom && !have.has(s.uuid)).concat(fresh.sales).sort((a,b) => a.ts-b.ts);
+  fresh.moves = db.moves.filter(m => dayKey(m.ts) < fresh.loadedFrom && !haveMoves.has(m.id)).concat(fresh.moves).sort((a,b) => a.ts-b.ts);
   fresh.fetchedDays = db.fetchedDays;
   db = fresh; setMe();
 }
@@ -84,12 +115,15 @@ function lostAccess(){
 
 /* ---------- start ---------- */
 (function boot(){
+  applyTheme(savedTheme());
   if (!fb) { state.phase = 'setup'; return rerender(); }
   // invite links look like index.html?join=ABC123
   const code = new URLSearchParams(location.search).get('join');
   if (code) {
-    try { sessionStorage.setItem(JOIN_KEY, code.toUpperCase()); } catch(e) {}
+    state.invite = code.trim().toUpperCase();
+    try { sessionStorage.setItem(JOIN_KEY, state.invite); } catch(e) {}
     history.replaceState(null, '', appUrl() + location.hash);
+    state.authTab = 'signup';   // most people opening an invite link are new
   }
   rerender();
   // Firebase calls this once on load and on every sign-in / sign-out

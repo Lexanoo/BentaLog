@@ -21,7 +21,7 @@ function buildSampleSales(){
         const items = [];
         for (let j = 0, k = 1 + Math.floor(rand()*2.5); j < k; j++) {
           const p = pick(prods), qty = p.step < 1 ? pick([.5,1,1,2,2,3]) : 1 + Math.floor(rand()*2);
-          const ex = items.find(x=>x.pid===p.id); if (ex) ex.qty += qty; else items.push({pid:p.id, name:p.name, price:p.price, qty, unit:p.unit});
+          const ex = items.find(x=>x.pid===p.id); if (ex) ex.qty += qty; else items.push({pid:p.id, name:p.name, price:p.price, qty, unit:p.unit, ...(p.cost!=null ? {cost:p.cost} : {})});
         }
         const total = r2(items.reduce((s,x)=>s+x.price*x.qty,0));
         const m = rand(), want = m<.68 ? 'cash' : m<.88 ? 'digital' : 'credit';
@@ -49,8 +49,8 @@ async function addSampleSales(){
 
 /* ---------- backups ---------- */
 async function exportData(){
-  const sales = await api.allSales(db.workspace.id);
-  const data = {settings:db.settings, stores:db.stores, methods:db.methods, products:db.products, sales, closings:db.closings};
+  const [sales, moves] = await Promise.all([api.allSales(db.workspace.id), api.allMoves(db.workspace.id)]);
+  const data = {settings:db.settings, stores:db.stores, methods:db.methods, products:db.products, sales, moves, closings:db.closings};
   const blob = new Blob([JSON.stringify({app:'BentaLog', version:3, exported:new Date().toISOString(), shop:db.workspace.name, data}, null, 1)], {type:'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = 'bentalog-backup-' + todayKey() + '.json'; document.body.append(a); a.click(); a.remove();
@@ -84,7 +84,8 @@ async function importBackup(file){
     const sid = storeMap[oldStoreId]; if (!sid) continue;
     const have = db.products[sid] || [];
     const fresh = (list||[]).filter(p => p && p.name && +p.price > 0 && !have.some(x => x.name.toLowerCase()===p.name.toLowerCase()));
-    const saved = await api.addProducts(ws, sid, fresh.map(p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:+p.price, unit:p.unit||'pc', step:+p.step||1, stock:p.stock==null ? null : Math.max(0,+p.stock), active:p.active!==false})));
+    const saved = await api.addProducts(ws, sid, fresh.map(p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:+p.price, cost:p.cost==null ? null : Math.max(0,+p.cost),
+      unit:p.unit||'pc', step:+p.step||1, stock:p.stock==null ? null : Math.max(0,+p.stock), reorder:p.reorder==null ? null : Math.max(0,+p.reorder), active:p.active!==false})));
     fresh.forEach((p, i) => productMap[p.id] = saved[i].id);
     (list||[]).forEach(p => { const ex = have.find(x => x.name.toLowerCase()===String(p.name).toLowerCase()); if (ex) productMap[p.id] = ex.id; });
   }
@@ -96,6 +97,10 @@ async function importBackup(file){
     late:!!s.late, recordedTs:ms(s.recordedTs || s.ts), paidTs:s.paidTs ? ms(s.paidTs) : null,
     voided: s.voided ? {...s.voided, ts:ms(s.voided.ts)} : null, byName:s.by || ''}));
   await api.insertSales(ws, rows);
+  // stock history (backups from this version on) goes back as it was; stock levels come from the products
+  if (Array.isArray(d.moves) && !db.movesOff) await api.insertMoves(ws, d.moves.filter(m => m && m.id && storeMap[m.store]).map(m => ({
+    id:String(m.id), storeId:storeMap[m.store], kind:MOVE_KINDS[m.kind] ? m.kind : 'adjust', ts:ms(m.ts), items:(m.items||[]).map(it => ({...it, pid:productMap[it.pid] || null})),
+    total:+m.total || 0, supplier:m.supplier || '', ref:m.ref || '', note:m.note || '', reason:m.reason || '', byName:m.by || ''})));
   for (const c of (d.closings||[])) if (storeMap[c.store]) await api.saveClosing(ws, {...c, store:storeMap[c.store]});
   // continue receipt numbers after the highest imported one
   for (const sid of new Set(Object.values(storeMap))) {

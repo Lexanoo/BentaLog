@@ -1,5 +1,3 @@
-# Local Supabase config (URL and anon key) - copy js/config.example.js to js/config.js
-js/config.js
 
 # Environment files
 .env

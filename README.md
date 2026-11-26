@@ -137,7 +137,7 @@ The Firebase-only version's rules and server code are kept in [legacy/firebase/]
 ```
 index.html              page shell; loads Firebase sign-in, the Supabase library and the scripts below in order
 css/styles.css          all styles
-js/config.js            your Firebase web config and Supabase URL/key (git-ignored; copy from config.example.js)
+js/config.js            your Firebase web config and Supabase URL/key (public values, committed so hosted copies work; format in config.example.js)
 js/core/
   constants.js          fixed lists: payment types, units, number formats, roles, date ranges, icons
   utils.js              money/date/number formatting, toast, error messages, attempt(), theme, CSV download

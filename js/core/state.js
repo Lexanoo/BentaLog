@@ -25,9 +25,10 @@ const state = {
   user: null,                      // signed-in user: {id, email, name, avatar, provider}
   memberships: [],                 // every shop this user belongs to
   error: '',
-  authTab: 'login', authMsg: '',   // login | signup | forgot | newpw
+  authTab: 'login', authMsg: '',   // login | signup | forgot
   store: null, view: 'sell', cart: [], method: null, tendered: '', customer: '',
   late: false, lateTime: '', lastId: null, sellQ: '', cat: 'all',
+  payMode: 'qr',                   // online (PayMongo) sales: 'qr' = QR Ph code on screen, 'link' = payment link to send
   dashP: 'day', dashDate: null,    // dashboard period: one day (dashDate, null = today) | '7' | '30' days
   histTab: 'sales', histR: 'today', histFrom: '', histTo: '', histQ: '', histM: 'all', histS: 'all', histK: 'all', histLoading: false,
   openId: null, voidMode: false, voidReason: '',

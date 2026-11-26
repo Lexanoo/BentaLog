@@ -1,9 +1,10 @@
 /* Startup and session flow:
    page load -> Firebase restores the signed-in user -> onAuth()
      signed out          -> sign-in screen
-     signed in           -> enterShop(): find the user's shops
+     signed in           -> save the profile (and pick up shops from an earlier sign-in), then
+                            enterShop(): find the user's shops
        no active shop    -> onboarding (create one or join with a code)
-       has a shop        -> openShop(): load its data, keep it in sync live, show the app */
+       has a shop        -> openShop(): load its data from Supabase, keep it in sync live, show the app */
 
 const SHOP_KEY = 'bentalog-shop';
 
@@ -16,8 +17,9 @@ async function onAuth(user){
   const same = state.user && state.user.id===user.id;
   state.user = user;
   if (signingUp) return;   // doSignup opens the shop once the new account has its name
-  if (same && state.phase==='app') return;
-  api.saveProfile();
+  if (same && (state.phase==='app' || state.phase==='loading' || state.phase==='onboard')) return;
+  state.phase = 'loading'; rerender();
+  await api.saveProfile().catch(e => console.warn('Profile not saved', e));   // before looking for shops: it may link earlier ones
   await enterShop();
 }
 
@@ -90,11 +92,23 @@ let changeT;
 function onShopChange(fresh){
   clearTimeout(changeT);
   if (!fresh) return lostAccess();
-  changeT = setTimeout(() => { applyShop(fresh); softRender(); }, 300);
+  changeT = setTimeout(() => {
+    const waiting = new Set(db.sales.filter(s => s.pay && s.pay.status==='awaiting').map(s => s.uuid));
+    applyShop(fresh);
+    // PayMongo's webhook marked a sale paid: say so on every device, and update the payment dialog if it's open
+    const paid = db.sales.filter(s => waiting.has(s.uuid) && s.pay && s.pay.status==='paid');
+    if (paid.length && !(state.modal && state.modal.type==='pay' && paid.some(s => s.uuid===state.modal.id)))
+      toast(paid.map(s => s.id).join(', ') + ' paid online · ' + money(paid.reduce((a, s) => a + s.total, 0)));
+    refreshPay();
+    softRender();
+  }, 300);
 }
 
-/* brings in the listeners' latest copy now (after bulk changes such as restoring a backup) */
-function reloadShop(){ const fresh = api.currentShop(); if (fresh) applyShop(fresh); }
+/* loads the shop again from the database (after bulk changes such as restoring a backup, or coming back online) */
+async function reloadShop(){
+  try { const fresh = await api.refresh(); if (fresh) applyShop(fresh); }
+  catch (e) { console.warn('Reload failed', e); }
+}
 
 function applyShop(fresh){
   if (!db.workspace || !state.user || fresh.workspace.id!==db.workspace.id) return;
@@ -116,7 +130,7 @@ function lostAccess(){
 /* ---------- start ---------- */
 (function boot(){
   applyTheme(savedTheme());
-  if (!fb) { state.phase = 'setup'; return rerender(); }
+  if (!sb || !fbAuth) { state.phase = 'setup'; return rerender(); }
   // invite links look like index.html?join=ABC123
   const code = new URLSearchParams(location.search).get('join');
   if (code) {

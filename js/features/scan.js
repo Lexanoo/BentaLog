@@ -13,6 +13,7 @@ function scanModal(){
     <div class="cart-head"><h2>Scan ${sell ? 'to sell' : 'what arrived'}</h2><button type="button" class="btn ${sell ? 'ghost' : 'primary'}" data-act="${sell ? 'closeModal' : 'scanDone'}">${sell ? 'Close' : 'Done'}</button></div>
     <div class="scan-view"><video id="scanVideo" playsinline muted></video><div class="scan-frame" aria-hidden="true"><i></i></div></div>
     <p class="scan-msg" id="scanMsg" role="status">Point the camera at a barcode. Keep scanning; each one is added.</p>
+    <div class="scan-new" id="scanNew"></div>
     <p class="scan-tot" id="scanTot">${scanTotal()}</p>
   </div>`;
 }
@@ -50,7 +51,16 @@ function onScan(code){
   lastCode = code; lastAt = now;
   const p = findBySku(code), m = state.modal, inScan = m && m.type==='scan';
   const target = inScan ? m.target : m && m.type==='restock' ? 'restock' : 'sell';
-  if (!p) { if (navigator.vibrate) navigator.vibrate([40, 60, 40]); return scanSay(`No product has the barcode ${code}.${isOwner() ? ' Add it as the SKU of a product.' : ''}`, true); }
+  if (!p) {
+    if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
+    // owners can add the unknown item straight away, with the barcode filled in
+    if (isOwner() && !m) { state.view = 'inventory'; state.modal = {type:'product', id:null, keep:{sku:code}}; rerender(); return toast('New barcode ' + code + '. Add it as a product.'); }
+    scanSay(`No product has the barcode ${code}.`, true);
+    const add = $('#scanNew');
+    if (add && isOwner()) add.innerHTML = `<button type="button" class="btn sm" data-act="newProductSku" data-v="${esc(code)}">${icon('plus')}<span>Add ${esc(code)} as a new product</span></button>`;
+    return;
+  }
+  const add = $('#scanNew'); if (add) add.innerHTML = '';
   if (navigator.vibrate) navigator.vibrate(35);
   if (target==='restock') {
     if (!state.restock || state.restock.store!==state.store) state.restock = blankRestock();

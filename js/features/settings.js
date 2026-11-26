@@ -1,4 +1,4 @@
-/* Settings (owners only): business details, businesses (tabs), payment methods, data tools. */
+/* Settings (owners only): business details, businesses (tabs), payment methods, online payments (PayMongo), data tools. */
 
 function viewSettings(){
   const c = cfg(), used = id => db.sales.some(s=>s.method===id);
@@ -31,11 +31,13 @@ function viewSettings(){
 
     <div class="card panel set-card">
       <div class="sec-head" style="margin:0"><h3 style="margin:0">Payment methods</h3><button class="btn sm" data-act="newMethod">+ Add method</button></div>
-      <p class="muted" style="margin:0;font-size:14px">The type decides what the Sell screen asks for: change for cash, a reference no. for digital, a customer name for pay later. Digital methods can also hold a QR code (GCash, Maya, BPI, BDO, InstaPay) for customers to scan.</p>
+      <p class="muted" style="margin:0;font-size:14px">The type decides what the Sell screen asks for: change for cash, a reference no. for digital, a customer name for pay later. Digital methods can also hold your own QR code (GCash, Maya, BPI, BDO, InstaPay) for customers to scan; staff check the payment by eye. Online (PayMongo) methods confirm the payment by themselves.</p>
       <ul class="set-list">${db.methods.map(m=>`
         <li class="${m.active===false?'dim':''}"><div><strong>${esc(m.name)}</strong> <span class="pill ${KINDS[m.kind].pill}">${KINDS[m.kind].label}</span>${m.active===false?' <span class="pill p-paid">Off</span>':''}<small>${used(m.id)?'Used in past sales':'Not used yet'}${m.kind==='digital'&&m.qr?' · QR code added':''}</small></div>
           <button class="btn sm" data-act="editMethod" data-id="${m.id}">Edit</button></li>`).join('')}</ul>
     </div>
+
+    ${paymongoCard()}
 
     <div class="card panel set-card">
       <h3>Data</h3>
@@ -54,6 +56,36 @@ function viewSettings(){
     </div>
   </div>`;
 }
+/* Online payments: the shop's own PayMongo account. The secret key goes to the server (functions/index.js) and is never shown again. */
+function paymongoCard(){
+  const pmg = db.workspace.paymongo;
+  if (pmg) return `<div class="card panel set-card">
+      <h3>Online payments (PayMongo)</h3>
+      <p style="margin:0"><span class="pill ${pmg.live?'p-cash':'p-utang'}">${pmg.live?'Live':'Test mode'}</span> Connected ${fmtDate(dayKey(pmg.since))}</p>
+      <p class="muted" style="margin:0;font-size:14px">${pmg.live
+        ? 'Customers pay real money by QR Ph, GCash, Maya or card. It lands in your PayMongo balance, less PayMongo’s fees, and sales are marked paid by themselves.'
+        : 'Test mode: no real money moves. Try a sale with an online method, then pay it from PayMongo’s test page. Connect your <b>live</b> secret key once PayMongo activates your account.'}</p>
+      <p class="muted" style="margin:0;font-size:13px">Refunds are made in the PayMongo dashboard. Voiding a sale here doesn’t send money back.</p>
+      <form id="pmForm" class="pm-form" novalidate>
+        <label class="field"><span>${pmg.live?'Replace the secret key':'Switch to the live secret key'} <span class="hint">sk_live_… or sk_test_…</span></span><input id="pmKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk_live_…"></label>
+        <p class="err" id="pmErr" role="alert"></p>
+        <div class="actions" style="margin:0"><button class="btn" type="submit">Save key</button><button type="button" class="btn" data-act="pmDisconnect" data-confirm="Tap again to disconnect">Disconnect</button></div>
+      </form>
+    </div>`;
+  return `<form id="pmForm" class="card panel set-card" novalidate>
+      <h3>Online payments (PayMongo)</h3>
+      <p class="muted" style="margin:0;font-size:14px">Let customers pay with QR Ph (any GCash, Maya or bank app), GCash, Maya or card. The Sell screen shows a QR code or makes a payment link, and the sale is marked paid as soon as the money arrives. No more checking screenshots.</p>
+      <ol class="pm-steps">
+        <li>Sign up at <a href="https://dashboard.paymongo.com/signup" target="_blank" rel="noopener">paymongo.com</a> (free; live payments need your business documents).</li>
+        <li>In PayMongo, open <b>Developers → API keys</b> and copy the <b>secret key</b>. Start with the test key (<span class="mono">sk_test_…</span>).</li>
+        <li>Paste it here. BentaLog registers its webhook for you and adds a “QR Ph (PayMongo)” payment method.</li>
+      </ol>
+      <label class="field"><span>Secret key <span class="hint">kept on the server, never shown to staff</span></span><input id="pmKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk_test_…"></label>
+      <p class="err" id="pmErr" role="alert"></p>
+      <div><button class="btn primary" type="submit">Connect PayMongo</button></div>
+    </form>`;
+}
+
 function storeModal(){
   const s = state.modal.id ? db.stores.find(x=>x.id===state.modal.id) : null;
   return `<form id="storeForm" class="card sheet" data-stop role="dialog" aria-label="${s?'Edit store':'Add store'}" novalidate>
@@ -150,7 +182,7 @@ async function saveStore(e){
     if (s) { await api.updateStore(s.id, {name, prefix}); Object.assign(s, {name, prefix}); return; }
     created = await api.addStore(db.workspace.id, name, prefix);
     db.stores.push(created);
-    db.products[created.id] = from ? await api.addProducts(db.workspace.id, created.id, db.products[from].map(p => ({...p, id:null, created_at:null, stock: p.stock==null ? null : 0}))) : [];
+    db.products[created.id] = from ? await api.addProducts(db.workspace.id, created.id, db.products[from].map(p => ({...p, id:null, created_at:null, stock: p.stock==null ? null : 0, photo:null, photoPath:null}))) : [];
   }, {btn:e.submitter, errEl});
   if (!ok) return false;
   if (created) Object.assign(state, {store:created.id, cart:[], lastId:null, dashDate:null, cat:'all', sellQ:'', invQ:'', invF:'all', invCat:'all', view: db.products[created.id].length ? 'sell' : 'inventory'});
@@ -175,6 +207,7 @@ async function saveMethod(e){
   if (db.methods.some(x => x.name.toLowerCase()===name.toLowerCase() && x!==m)) return err('A payment method with that name already exists.');
   if (!active && !db.methods.some(x => x!==m && x.active!==false)) return err('Keep at least one payment method turned on.');
   if (m && m.kind!==kind && db.sales.some(s=>s.method===m.id)) return err('This method is used in past sales, so its type can’t change. Add a new method instead.');
+  if (kind==='online' && !db.workspace.paymongo) return err('Connect PayMongo first, under Online payments on this screen.');
   const ok = await attempt(async () => {
     if (m) { await api.updateMethod(m.id, {name, kind, active, qr, account}); Object.assign(m, {name, kind, active, qr, account}); }
     else db.methods.push(await api.addMethod(db.workspace.id, {name, kind, active, qr, account}));
@@ -190,6 +223,21 @@ async function deleteMethod(el){
   if (!arm(el)) return false;
   if (!await attempt(() => api.deleteMethod(m.id), {btn:el, errEl})) return false;
   db.methods = db.methods.filter(x=>x!==m); state.modal = null; toast(m.name + ' deleted');
+}
+
+async function connectPaymongo(e){
+  const errEl = $('#pmErr'), key = $('#pmKey').value.trim();
+  if (!key) { errEl.textContent = 'Paste your PayMongo secret key.'; return false; }
+  let res;
+  if (!await attempt(async () => { res = await api.paymongo.connect(db.workspace.id, key); }, {btn:e.submitter, errEl, label:'Connecting…'})) return false;
+  db.workspace.paymongo = {connected:true, live:res.live, since:Date.now()};
+  toast('PayMongo connected' + (res.live ? '' : ' in test mode') + (res.addedMethod ? '. “QR Ph (PayMongo)” is on the Sell screen.' : ''));
+}
+async function disconnectPaymongo(el){
+  if (!arm(el)) return false;
+  if (!await attempt(() => api.paymongo.disconnect(db.workspace.id), {btn:el, label:'Disconnecting…'})) return false;
+  db.workspace.paymongo = null;
+  toast('PayMongo disconnected. Online methods stop working until you connect again.');
 }
 
 /* Settings → Data: sample sales when there are none, otherwise delete every sale (two taps either way) */

@@ -41,6 +41,13 @@ const ACTIONS = {
   record:       el => recordSale(el),
   toCart:       () => { $('#cart').scrollIntoView({behavior:'smooth', block:'start'}); return false; },
   showQr:       el => { state.modal = {type:'qr', id:el.dataset.id}; },
+  /* online payments (PayMongo) */
+  payMode:      el => { state.payMode = el.dataset.v; },
+  payOpen:      el => { state.openId = null; state.modal = {type:'pay', id:el.dataset.id}; },
+  payAgain:     el => { startCharge(state.modal.id, el.dataset.v); return false; },
+  payCancel:    el => cancelPayment(el),
+  payCopy:      () => copyText($('#payUrl').value, 'Payment link'),
+  payShare:     () => sharePayLink(),
   goProducts:   () => { state.view = 'inventory'; state.modal = {type:'product', id:null}; },
   scan:         el => openScan(el.dataset.v),
   scanDone:     () => { stopScan(); state.modal = {type:'restock'}; },
@@ -51,6 +58,7 @@ const ACTIONS = {
   dnext:        () => dashNext(),
   dtoday:       () => { state.dashDate = todayKey(); },
   unpaidList:   () => showUnpaid(),
+  awaitingList: () => { state.view = 'history'; Object.assign(state, {histTab:'sales', histM:'awaiting', histQ:''}); },
 
   /* history + receipt */
   histTab:      el => { state.histTab = el.dataset.v; state.histQ = ''; },
@@ -89,6 +97,11 @@ const ACTIONS = {
   dupProduct:   el => duplicateProduct(el),
   delProduct:   el => arm(el) ? deleteProduct(state.modal.id, el) : false,
   stockAdj:     el => { const i = $('#pStock'); i.value = fmtNum(Math.max(0, (num(i.value)||0) + +el.dataset.v)); return false; },
+  pickPhoto:    () => { $('#pPhotoFile').click(); return false; },
+  rmPhoto:      () => removeFormPhoto(),
+  pickCat:      el => { const i = $('#pCat'); i.value = el.dataset.v; i.focus(); return false; },
+  /* a scanned barcode no product has: start a new product with it filled in */
+  newProductSku:el => { stopScan(); state.view = 'inventory'; state.modal = {type:'product', id:null, keep:{sku:el.dataset.v}}; },
 
   /* users */
   editUser:     el => { state.modal = {type:'user', id:el.dataset.id}; },
@@ -108,6 +121,7 @@ const ACTIONS = {
   delMethod:    el => deleteMethod(el),
   pickQr:       () => { $('#mQrFile').click(); return false; },
   rmQr:         () => removeQr(),
+  pmDisconnect: el => disconnectPaymongo(el),
   reset:        el => resetSales(el),
   export:       el => downloadBackup(el),
   import:       () => { $('#importFile').click(); return false; },
@@ -118,7 +132,7 @@ const FORMS = {
   loginForm:doLogin, signupForm:doSignup, forgotForm:doForgot,
   createShopForm:doCreateShop, joinShopForm:doJoinShop,
   productForm:saveProduct, userForm:saveUser, accountForm:saveAccount,
-  bizForm:saveBiz, storeForm:saveStore, methodForm:saveMethod,
+  bizForm:saveBiz, storeForm:saveStore, methodForm:saveMethod, pmForm:connectPaymongo,
   customForm:addCustomItem, restockForm:saveRestock, adjustForm:saveAdjust,
 };
 
@@ -203,6 +217,7 @@ document.addEventListener('change', e => {
     case 'aShop':   switchShop(t.value); break;
     case 'importFile': if (t.files[0]) restoreBackup(t.files[0]); break;
     case 'mQrFile':    loadQr(t); break;
+    case 'pPhotoFile': pickPhotoFile(t); break;
     case 'lateChk':
       state.late = t.checked;
       if (t.checked && !state.lateTime) { const d = new Date(Date.now()-30*60000); state.lateTime = pad(d.getHours())+':'+pad(d.getMinutes()); }

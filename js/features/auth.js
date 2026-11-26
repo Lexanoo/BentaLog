@@ -1,19 +1,34 @@
 /* Sign in, create account, Google, forgot password, and the "not configured yet" screen.
-   Firebase emails the reset link and hosts the page where the new password is set.
+   Sign-in is Firebase Authentication: it emails the reset link and hosts the page where the new password is set.
    Session changes are handled in js/app/main.js (onAuth). */
 
+/* exactly what keeps the app from starting, so the setup screen never just repeats the general steps */
+function setupProblem(){
+  const C = window.BENTALOG_CONFIG;
+  if (!C) return 'js/config.js didn’t load or has a mistake in it. It must start with <code>window.BENTALOG_CONFIG = {</code>, like js/config.example.js. Don’t paste Firebase’s whole code snippet into it, only the values.';
+  const F = C.firebase || {}, missing = [];
+  ['apiKey', 'authDomain', 'projectId', 'appId'].forEach(k => { if (!String(F[k] || '').trim()) missing.push('firebase.' + k); });
+  if (!/^https:\/\/[^\s/]+$/.test(String(C.supabaseUrl || '').trim().replace(/\/+$/, ''))) missing.push('supabaseUrl');
+  if (String(C.supabaseAnonKey || '').trim().length <= 20) missing.push('supabaseAnonKey');
+  if (missing.length) return 'js/config.js is missing: <code>' + missing.join('</code>, <code>') + '</code>.';
+  if (!window.firebase) return 'The Firebase library didn’t load. Check your internet connection, then reload.';
+  if (!window.supabase) return 'The Supabase library didn’t load. Check your internet connection, then reload.';
+  return '';
+}
+
 function viewSetup(){
+  const why = setupProblem();
   return `<div class="screen"><div class="card setup">
     <h1 class="logo" style="font-size:34px">Benta<b>Log</b></h1>
-    <h2 style="font-size:20px">Connect your Firebase project</h2>
+    <h2 style="font-size:20px">Connect Firebase sign-in and Supabase</h2>
+    ${why ? `<p class="note"><strong>What’s wrong:</strong> ${why}</p>` : ''}
     <ol>
-      <li>Create a free project at <a href="https://console.firebase.google.com" target="_blank" rel="noopener">console.firebase.google.com</a>.</li>
-      <li>Turn on <b>Authentication</b> (Email/Password and Google) and create a <b>Firestore Database</b>.</li>
-      <li>Publish the rules in <code>firebase/firestore.rules</code> (Firestore → Rules).</li>
-      <li>Open <b>Project settings → Your apps</b>, add a Web app, and copy its <code>firebaseConfig</code> into <code>js/config.js</code>.</li>
-      <li>Reload this page.</li>
+      <li>Firebase (free): turn on <b>Authentication</b> (Email/Password and Google). From your web app’s config, copy only the values of <code>apiKey</code>, <code>authDomain</code>, <code>projectId</code> and <code>appId</code> into <code>firebase</code> in <code>js/config.js</code>.</li>
+      <li>Supabase (free): in <b>SQL Editor</b>, run everything from <code>supabase/schema.sql</code>.</li>
+      <li>Supabase: <b>Authentication → Sign In / Providers → Third-Party Auth</b>, add <b>Firebase</b> with your Firebase project ID.</li>
+      <li>Supabase: <b>Project Settings → API</b>, copy the Project URL and publishable key into <code>js/config.js</code>. Reload this page.</li>
     </ol>
-    <p class="note">The full guide is in <code>README.md</code>. ${window.firebase ? '' : '<br><strong>The Firebase library didn’t load.</strong> Check your internet connection.'}</p>
+    <p class="note">The full guide is in <code>README.md</code>.</p>
   </div></div>`;
 }
 
@@ -85,7 +100,7 @@ async function doSignup(e){
   if (pw.length < 6) return authErr('Password must be at least 6 characters.');
   if (pw !== pw2) return authErr('The two passwords don’t match.');
   let user;
-  // Firebase signs the new account in before its name is saved; onAuth waits so a join request carries the name
+  // Firebase signs the new account in before its name is saved; onAuth waits so the profile and any join request carry the name
   signingUp = true;
   const ok = await attempt(async () => { user = await api.signUp(name, email, pw); }, {btn:e.submitter, errEl:$('#authErr'), label:'Creating…'});
   signingUp = false;

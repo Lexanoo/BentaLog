@@ -1,93 +1,155 @@
-/* Every Firebase call lives in this file (Firebase Auth + Cloud Firestore).
+/* Every backend call lives in this file. Sign-in: Firebase Authentication (email/password, Google).
+   Everything else: Supabase (Postgres, Storage, Realtime, Edge Functions), which receives the person's Firebase ID token
+   with each request (accessToken below) and checks it itself; supabase/schema.sql's uid() reads the Firebase user id from it.
    Each function returns plain app objects (see the "to…" mappers) or throws an Error.
-   Who may read and write what: firebase/firestore.rules
+   Tables, security policies and the database actions (record_sale, void_sale, move_stock…): supabase/schema.sql
 
-   Firestore layout
-     users/{uid}                      profile: name, email, avatar, provider, lastLogin
-     joinCodes/{code}                 invite code -> {workspaceId, name}
-     workspaces/{ws}                  shop: name, settings, joinCode, createdBy
-       members/{uid}                  uid, role, status, name, email, avatar, lastSeen
-       stores/{id}                    business tabs: name, prefix, seq (last receipt number)
-       methods/{id}                   payment methods: name, kind, active, qr (image data URL), account
-       products/{id}                  storeId, name, category, sku, price, cost, unit, step, stock, reorder, active
-       sales/{receiptNo}              storeId, ts, items, total, methodId, …, unpaid (pay-later not yet collected)
-       stockMoves/{id}                storeId, kind (restock | adjust | count), ts, items [{pid, name, unit, qty, cost, before, after}],
-                                      total (cost of a delivery), supplier, ref, note, reason, byName, byUser
-       closings/{storeId_day}         storeId, day, expected, counted, diff
-   Times are stored as milliseconds (Date.now()). */
+   Tables (all rows carry workspace_id)
+     profiles          one per person: name, email, avatar, provider, last_login
+     workspaces        shop: name, settings, join_code, paymongo {connected, live, since}
+     members           workspace_id + user_id: role, status, name, email, avatar, last_seen
+     stores            business tabs: name, prefix, seq (last receipt number)
+     payment_methods   name, kind (cash | digital | online | credit), active, qr (image data URL), account
+     products          store_id, name, category, sku, price, cost, unit, step, stock, reorder, active, photo, photo_path
+     sales             store_id, receipt_no, ts, items, total, method_id, …, unpaid, pay (PayMongo, server only)
+     stock_moves       store_id, kind (restock | adjust | count), ts, items [{pid, name, unit, qty, cost, before, after}], …
+     closings          id = storeId_day: store_id, day, expected, counted, diff
+   Product photos: Storage bucket product-photos, files {shop}/{product}/{random}.webp.
+   Online payments (PayMongo) run in supabase/functions; the secret key never reaches the browser.
+   Times are milliseconds (Date.now()). */
 
 const CONFIG = window.BENTALOG_CONFIG || {};
 const SALES_DAYS = +CONFIG.salesDays || 180;
+const SB_URL = String(CONFIG.supabaseUrl || '').trim().replace(/\/+$/, ''), SB_KEY = String(CONFIG.supabaseAnonKey || '').trim();
 const FB = CONFIG.firebase || {};
-const isConfigured = () => !!(FB.apiKey && FB.projectId && FB.appId);
-const fb = isConfigured() && window.firebase ? firebase.initializeApp(FB) : null;
-const fbAuth = fb && firebase.auth();
-const fdb = fb && firebase.firestore();
-// keeps a copy on the device so the app opens faster and reads cost less; fails quietly in private windows
-if (fdb) fdb.enablePersistence({synchronizeTabs:true}).catch(() => {});
+const isConfigured = () => /^https:\/\/[^\s/]+$/.test(SB_URL) && SB_KEY.length > 20 && !!(FB.apiKey && FB.projectId && FB.appId);
+const fbAuth = isConfigured() && window.firebase && window.supabase ? firebase.initializeApp(FB).auth() : null;
+/* Supabase sends the signed-in person's Firebase ID token (refreshed by Firebase before it expires) with every request */
+const sb = fbAuth
+  ? window.supabase.createClient(SB_URL, SB_KEY, {accessToken: async () => fbAuth.currentUser ? await fbAuth.currentUser.getIdToken() : null})
+  : null;
 const appUrl = () => location.origin + location.pathname;
+const PHOTO_BUCKET = 'product-photos';
 
-/* ---------- paths and helpers ---------- */
-const W = ws => fdb.collection('workspaces').doc(ws);
-const col = (ws, name) => W(ws).collection(name);
-const curWs = () => db.workspace.id;          // the open shop, for calls that only pass a record id
-const uid = () => { const u = fbAuth.currentUser; if (!u) throw new Error('You need to sign in first.'); return u.uid; };
-const docsOf = snap => snap.docs.map(d => ({id:d.id, ...d.data()}));
-const byCreated = (a, b) => (a.createdAt||0) - (b.createdAt||0);
-const saleId = receiptNo => String(receiptNo).replace(/\//g, '_');
-const makeCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint32Array(6)); return [...r].map(n => A[n % A.length]).join(''); };
-/* deletes or writes in chunks; Firestore allows 500 writes per batch */
-async function inBatches(items, write){
-  for (let i = 0; i < items.length; i += 450) { const b = fdb.batch(); items.slice(i, i + 450).forEach(x => write(b, x)); await b.commit(); }
+/* ---------- helpers ---------- */
+/* unwraps Supabase's {data, error} */
+async function q(promise){ const {data, error} = await promise; if (error) throw error; return data; }
+/* Supabase returns at most 1000 rows per request; this keeps asking until everything is in */
+async function qAll(makeQuery){
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const rows = await q(makeQuery().range(from, from + 999));
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
 }
+/* inserts many rows in chunks */
+async function inChunks(rows, write, size = 500){ const out = []; for (let i = 0; i < rows.length; i += size) out.push(...(await write(rows.slice(i, i + size)) || [])); return out; }
+const uid = () => { const u = fbAuth.currentUser; if (!u) throw new Error('You need to sign in first.'); return u.uid; };
+const curWs = () => db.workspace.id;          // the open shop, for calls that only pass a record id
+const makeId = (n = 20) => { const A = 'abcdefghijklmnopqrstuvwxyz0123456789', r = crypto.getRandomValues(new Uint32Array(n)); return [...r].map(x => A[x % A.length]).join(''); };
+const num0 = v => v==null ? null : +v;
+/* Fields any member can write (sale lines, receipt numbers, units) appear on other people's screens.
+   clean() drops the characters HTML needs, so a crafted value can't turn into markup even where a screen forgets esc(). */
+const clean = (v, max = 60) => String(v ?? '').replace(/[<>"'&\u0000-\u001f]/g, '').slice(0, max);
+const cleanLine = it => ({...it, name:String(it.name ?? '').slice(0, 120), unit:clean(it.unit, 12), qty:+it.qty || 0, price:+it.price || 0,
+  ...(it.cost!=null ? {cost:+it.cost || 0} : {})});
+/* only files from this project's product-photos bucket are shown as product photos */
+const photoBase = () => SB_URL + '/storage/v1/object/public/' + PHOTO_BUCKET + '/';
+const safePhoto = u => typeof u==='string' && u.length < 2000 && u.startsWith(photoBase()) ? u : null;
 
-/* ---------- Firestore documents -> app objects ---------- */
-const toUser = u => ({id:u.uid, email:u.email || '', name:u.displayName || (u.email || '').split('@')[0], avatar:u.photoURL || null,
+/* ---------- database rows -> app objects ---------- */
+/* a Firebase user -> the app's user */
+const toUser = u => ({id:u.uid, email:u.email || '', name:u.displayName || (u.email || '').split('@')[0],
+  avatar: /^https:\/\//.test(u.photoURL || '') ? u.photoURL : null,
   provider: u.providerData.some(p => p.providerId==='google.com') ? 'google' : 'email'});
-const toStore = r => ({id:r.id, name:r.name, prefix:r.prefix, seq:r.seq || 0});
+const toStore = r => ({id:r.id, name:r.name, prefix:r.prefix, seq:+r.seq || 0});
 const toMethod = r => ({id:r.id, name:r.name, kind:r.kind, active:r.active!==false,
   qr: /^data:image\//.test(r.qr || '') ? r.qr : null, account: r.account || ''});
-const toProduct = r => ({id:r.id, store:r.storeId, name:r.name, category:r.category||'', sku:r.sku||'', price:+r.price, cost:r.cost==null ? null : +r.cost,
-  unit:r.unit, step:+r.step, stock:r.stock==null ? null : +r.stock, reorder:r.reorder==null ? null : +r.reorder, active:r.active!==false, created_at:r.createdAt});
-const toMove = r => ({id:r.id, store:r.storeId, kind:r.kind, ts:r.ts, items:r.items || [], total:+r.total || 0, supplier:r.supplier || '',
-  ref:r.ref || '', note:r.note || '', reason:r.reason || '', by:r.byName || ''});
-const toSale = r => ({uuid:r.id, id:r.receiptNo, store:r.storeId, ts:r.ts, items:r.items || [], total:+r.total, method:r.methodId,
+const toProduct = r => ({id:r.id, store:r.store_id, name:r.name, category:r.category||'', sku:r.sku||'', price:+r.price, cost:num0(r.cost),
+  unit:clean(r.unit, 12), step:+r.step, stock:num0(r.stock), reorder:num0(r.reorder), active:r.active!==false, created_at:+r.created_at,
+  photo:safePhoto(r.photo), photoPath: safePhoto(r.photo) && typeof r.photo_path==='string' ? r.photo_path : null});
+const toMove = r => ({id:r.id, store:r.store_id, kind:r.kind, ts:+r.ts, items:(r.items || []).map(cleanLine), total:+r.total || 0, supplier:r.supplier || '',
+  ref:r.ref || '', note:r.note || '', reason:r.reason || '', by:r.by_name || ''});
+const toSale = r => ({uuid:r.id, id:clean(r.receipt_no, 40), store:r.store_id, ts:+r.ts, items:(r.items || []).map(cleanLine), total:+r.total || 0, method:r.method_id,
   tendered: r.tendered==null ? undefined : +r.tendered, customer: r.customer || undefined, gref: r.ref || undefined,
-  late: !!r.late, recordedTs: r.recordedTs || r.ts, paidTs: r.paidTs || undefined, voided: r.voided || undefined, by: r.byName || ''});
-const toClosing = r => ({id:r.id, store:r.storeId, date:r.day, expected:+r.expected, counted:+r.counted, diff:+r.diff, by:r.byName || ''});
-const toMember = r => ({id:r.id, role:r.role, status:r.status, created:r.createdAt, lastLogin:r.lastSeen || null,
+  late: !!r.late, recordedTs: +r.recorded_ts || +r.ts, paidTs: r.paid_ts ? +r.paid_ts : undefined, voided: r.voided || undefined, by: r.by_name || '',
+  pay: r.pay || undefined});
+const toClosing = r => ({id:r.id, store:r.store_id, date:r.day, expected:+r.expected, counted:+r.counted, diff:+r.diff, by:r.by_name || ''});
+const toMember = r => ({id:r.user_id, role:r.role, status:r.status, created:+r.created_at, lastLogin:r.last_seen ? +r.last_seen : null,
   name:r.name || '', email:r.email || '', avatar:r.avatar || null});
-/* app product -> document fields */
-const productDoc = p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:p.price, cost:p.cost ?? null, unit:p.unit, step:p.step,
-  stock:p.stock ?? null, reorder:p.reorder ?? null, active:p.active!==false});
-/* the signed-in user's details copied onto their membership, so teammates can see them */
-const memberProfile = u => { const x = toUser(u); return {name:x.name, email:x.email, avatar:x.avatar}; };
+/* app product -> row columns */
+const productRow = p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:p.price, cost:p.cost ?? null, unit:p.unit, step:p.step,
+  stock:p.stock ?? null, reorder:p.reorder ?? null, active:p.active!==false, photo:p.photo || null, photo_path:p.photo ? p.photoPath || null : null});
+/* backup / sample rows (named like the app's sale objects' fields) -> sales columns */
+const saleRow = (ws, me, r) => ({workspace_id:ws, store_id:r.storeId, receipt_no:String(r.receiptNo), ts:r.ts, items:r.items || [], total:+r.total || 0,
+  method_id:r.methodId, tendered:r.tendered ?? null, customer:r.customer || null, ref:r.ref || null, late:!!r.late, recorded_ts:r.recordedTs || r.ts,
+  paid_ts:r.paidTs || null, voided:r.voided || null, unpaid: kindOf(r.methodId)==='credit' && !r.paidTs && !r.voided, by_name:r.byName || '', by_user:me});
 
-/* builds the app's shop data from the latest listener snapshots */
-function assembleShop(ws, parts, loadedFrom){
-  const w = parts.workspace.data() || {};
-  const stores = docsOf(parts.stores).sort(byCreated), methods = docsOf(parts.methods).sort(byCreated);
-  const byStore = {};
+/* ---------- the open shop, kept live ---------- */
+/* rows by table (Maps keyed by id), the source of the app's `db` */
+const TABLES = ['workspaces', 'members', 'stores', 'payment_methods', 'products', 'sales', 'stock_moves', 'closings'];
+const keyOf = (t, r) => t==='members' ? r.workspace_id + '/' + r.user_id : r.id;
+let watching = null, approvalCh = null;
+
+async function fetchShop(ws, since){
+  const byWs = t => sb.from(t).select('*').eq('workspace_id', ws);
+  const [w, stores, methods, prods, closings, members, recent, unpaid, moves] = await Promise.all([
+    q(sb.from('workspaces').select('*').eq('id', ws).maybeSingle()),
+    qAll(() => byWs('stores').order('created_at').order('id')),
+    qAll(() => byWs('payment_methods').order('created_at').order('id')),
+    qAll(() => byWs('products').order('created_at').order('id')),
+    qAll(() => byWs('closings').order('day').order('id')),
+    qAll(() => byWs('members').order('created_at').order('user_id')),
+    qAll(() => byWs('sales').gte('ts', since).order('ts').order('id')),
+    qAll(() => byWs('sales').eq('unpaid', true).lt('ts', since).order('ts').order('id')),
+    qAll(() => byWs('stock_moves').gte('ts', since).order('ts').order('id')),
+  ]);
+  if (!w) { const e = new Error('You don’t have access to this shop anymore.'); e.code = 'permission-denied'; throw e; }
+  const map = (t, rows) => new Map(rows.map(r => [keyOf(t, r), r]));
+  return {workspaces:map('workspaces', [w]), members:map('members', members), stores:map('stores', stores), payment_methods:map('payment_methods', methods),
+    products:map('products', prods), sales:map('sales', [...unpaid, ...recent]), stock_moves:map('stock_moves', moves), closings:map('closings', closings)};
+}
+
+/* builds the app's shop data from the rows on hand */
+function assembleShop(w){
+  const c = w.cache, rows = t => [...c[t].values()], byCreated = (a, b) => (+a.created_at || 0) - (+b.created_at || 0) || (a.id < b.id ? -1 : 1);
+  const ws = c.workspaces.get(w.ws) || {};
+  const stores = rows('stores').sort(byCreated), byStore = {};
   stores.forEach(s => byStore[s.id] = []);
-  docsOf(parts.products).sort(byCreated).forEach(p => (byStore[p.storeId] ||= []).push(toProduct(p)));
-  const sales = new Map();
-  for (const s of [...docsOf(parts.unpaid), ...docsOf(parts.recent)]) sales.set(s.id, toSale(s));
+  rows('products').sort(byCreated).forEach(p => (byStore[p.store_id] ||= []).push(toProduct(p)));
   return {
-    workspace: {id:ws, name:w.name, joinCode:w.joinCode},
-    settings: {...DEFAULT_SETTINGS, ...(w.settings || {})},
-    stores: stores.map(toStore), methods: methods.map(toMethod), products: byStore,
-    sales: [...sales.values()].sort((a,b) => a.ts-b.ts),
-    moves: parts.moves ? docsOf(parts.moves).map(toMove).sort((a,b) => a.ts-b.ts) : [], movesOff: !parts.moves,
-    closings: docsOf(parts.closings).map(toClosing).sort((a,b) => a.date < b.date ? -1 : 1),
-    members: docsOf(parts.members).sort(byCreated).map(toMember),
-    loadedFrom, fetchedDays: [],
+    workspace: {id:w.ws, name:ws.name, joinCode:ws.join_code, paymongo: ws.paymongo && ws.paymongo.connected ? ws.paymongo : null},
+    settings: {...DEFAULT_SETTINGS, ...(ws.settings || {})},
+    stores: stores.map(toStore), methods: rows('payment_methods').sort(byCreated).map(toMethod), products: byStore,
+    sales: rows('sales').map(toSale).sort((a, b) => a.ts - b.ts),
+    moves: rows('stock_moves').map(toMove).sort((a, b) => a.ts - b.ts), movesOff: false,
+    closings: rows('closings').map(toClosing).sort((a, b) => a.date < b.date ? -1 : 1),
+    members: rows('members').sort((a, b) => (+a.created_at || 0) - (+b.created_at || 0)).map(toMember),
+    loadedFrom: w.loadedFrom, fetchedDays: [],
   };
 }
 
-let unsubs = [], latest = null;
+/* one change from Supabase Realtime: put the row in, or take it out */
+function onRow(w, table, p){
+  if (watching!==w || !w.cache) return;
+  const map = w.cache[table];
+  if (p.eventType==='DELETE') { if (!p.old) return; const k = keyOf(table, p.old); if (!map.has(k)) return; map.delete(k); }
+  else {
+    const r = p.new, k = keyOf(table, r);
+    if (table==='workspaces' && r.id!==w.ws) return;
+    if (table!=='workspaces' && r.workspace_id!==w.ws) return;
+    // older sales and stock moves are loaded on request only; keep ones already on screen up to date
+    const recent = !(table==='sales' || table==='stock_moves') || +r.ts >= w.since || (table==='sales' && r.unpaid);
+    if (!recent && !map.has(k)) return;
+    map.set(k, r);
+  }
+  w.onChange(assembleShop(w));
+}
 
 const api = {
-  /* ---------- sign in ---------- */
+  /* ---------- sign in (Firebase Authentication) ---------- */
+  /* fn(user) runs once on load and on every sign-in / sign-out */
   onAuth: fn => fbAuth.onAuthStateChanged(u => fn(u ? toUser(u) : null)),
   signIn: (email, password) => fbAuth.signInWithEmailAndPassword(email, password),
   async signUp(name, email, password){
@@ -110,301 +172,233 @@ const api = {
   sendReset: email => fbAuth.sendPasswordResetEmail(email, {url:appUrl()}).catch(e => { if (e.code!=='auth/user-not-found') throw e; }),
   setPassword: password => fbAuth.currentUser.updatePassword(password),
   signOut: () => fbAuth.signOut(),
-  /* users/{uid}: one profile per person, kept up to date at every sign-in */
-  saveProfile(){
-    const u = fbAuth.currentUser; if (!u) return Promise.resolve();
+  /* profiles: one per person, kept up to date at every sign-in. Then picks up shops made under an earlier sign-in
+     with the same verified email (claim_my_shops in schema.sql). */
+  async saveProfile(){
+    const u = fbAuth.currentUser; if (!u) return;
     const x = toUser(u);
-    return fdb.collection('users').doc(u.uid).set({name:x.name, email:x.email, avatar:x.avatar, provider:x.provider, lastLogin:Date.now()}, {merge:true})
-      .catch(e => console.warn('Profile not saved', e));
+    const {error} = await sb.from('profiles').upsert({id:x.id, name:x.name.slice(0, 80), email:x.email, avatar:x.avatar, provider:x.provider, last_login:Date.now()});
+    if (error) return console.warn('Profile not saved', error);
+    const {data:n, error:e2} = await sb.rpc('claim_my_shops');
+    if (e2) console.warn('Earlier shops not checked', e2);
+    else if (n) console.info('Linked', n, 'shop membership(s) from an earlier sign-in');
   },
 
   /* ---------- shops (workspaces) and membership ---------- */
   /* every shop this user belongs to: [{workspaceId, name, role, status}] */
-  async myMemberships(userId){
-    const snap = await fdb.collectionGroup('members').where('uid', '==', userId).get();
-    return Promise.all(snap.docs.map(async d => {
-      const ws = d.ref.parent.parent.id, w = await W(ws).get().catch(() => null);
-      return {workspaceId:ws, name:(w && w.exists && w.get('name')) || 'Shop', role:d.get('role'), status:d.get('status')};
-    }));
-  },
+  myMemberships: async userId => (await q(sb.from('members').select('workspace_id, role, status, workspaces(name)').eq('user_id', userId)))
+    .map(m => ({workspaceId:m.workspace_id, name:(m.workspaces && m.workspaces.name) || 'Shop', role:m.role, status:m.status})),
   /* while someone waits for approval: calls onActive(workspaceId) as soon as an owner approves them */
   watchApproval(userId, onActive){
     api.unsubscribe();
-    unsubs.push(fdb.collectionGroup('members').where('uid', '==', userId).onSnapshot(snap => {
-      const ok = snap.docs.find(d => d.get('status')==='active');
-      if (ok) onActive(ok.ref.parent.parent.id);
-    }, err => console.warn('Approval check stopped', err)));
+    approvalCh = sb.channel('approval-' + userId)
+      .on('postgres_changes', {event:'UPDATE', schema:'public', table:'members', filter:'user_id=eq.' + userId}, p => { if (p.new && p.new.status==='active') onActive(p.new.workspace_id); })
+      .subscribe();
   },
   /* the caller becomes the owner; comes with one business and 4 payment methods */
-  async createShop(name, storeName, prefix){
-    const me = uid(), u = fbAuth.currentUser, t = Date.now();
-    name = name.trim(); if (!name) throw new Error('Enter a shop name.');
-    const wsRef = fdb.collection('workspaces').doc(), ws = wsRef.id, code = makeCode(), b = fdb.batch();
-    b.set(wsRef, {name, settings:{...DEFAULT_SETTINGS, business:name}, joinCode:code, createdBy:me, createdAt:t});
-    b.set(col(ws, 'members').doc(me), {uid:me, role:'owner', status:'active', ...memberProfile(u), lastSeen:t, createdAt:t});
-    b.set(fdb.collection('joinCodes').doc(code), {workspaceId:ws, name});
-    b.set(col(ws, 'stores').doc(), {name:storeName || 'Main store', prefix:prefix || 'MS', seq:0, createdAt:t});
-    [['Cash','cash'], ['E-wallet','digital'], ['Card','digital'], ['Pay later','credit']]
-      .forEach(([n, kind], i) => b.set(col(ws, 'methods').doc(), {name:n, kind, active:true, createdAt:t + i}));
-    await b.commit();
-    return ws;
-  },
+  createShop: (name, storeName, prefix) => q(sb.rpc('create_workspace', {p_name:name, p_store:storeName || 'Main store', p_prefix:prefix || 'MS', p_settings:{...DEFAULT_SETTINGS, business:name}})),
   /* asks to join with an invite code; the owner approves under Users */
-  async joinShop(code){
-    const me = uid(), c = await fdb.collection('joinCodes').doc(code.toUpperCase().trim()).get();
-    if (!c.exists) throw new Error('No shop uses that invite code. Check it with the owner.');
-    const {workspaceId, name} = c.data(), ref = col(workspaceId, 'members').doc(me);
-    if (!(await ref.get()).exists)
-      await ref.set({uid:me, role:'staff', status:'pending', code:c.id, ...memberProfile(fbAuth.currentUser), lastSeen:null, createdAt:Date.now()});
-    return {workspaceId, name};
-  },
-  touch: ws => { try { return col(ws, 'members').doc(uid()).update({lastSeen:Date.now()}).catch(() => {}); } catch(e) { return Promise.resolve(); } },
-  async newJoinCode(ws){
-    const code = makeCode(), old = (await W(ws).get()).get('joinCode'), b = fdb.batch();
-    b.set(fdb.collection('joinCodes').doc(code), {workspaceId:ws, name:db.workspace.name});
-    if (old) b.delete(fdb.collection('joinCodes').doc(old));
-    b.update(W(ws), {joinCode:code});
-    await b.commit();
-    return code;
-  },
-  async saveSettings(ws, settings){
-    const code = (await W(ws).get()).get('joinCode'), b = fdb.batch();
-    b.update(W(ws), {settings, name:settings.business});
-    if (code) b.update(fdb.collection('joinCodes').doc(code), {name:settings.business});   // the name people see when they join
-    await b.commit();
-  },
+  joinShop: code => q(sb.rpc('join_workspace', {p_code:code})),
+  touch: ws => sb.rpc('touch_member', {p_ws:ws}).then(() => {}, () => {}),
+  newJoinCode: ws => q(sb.rpc('new_join_code', {p_ws:ws})),
+  saveSettings: (ws, settings) => q(sb.from('workspaces').update({settings, name:settings.business}).eq('id', ws)),
 
-  /* Opens a shop and keeps it in sync. Resolves with the shop's data once everything has loaded;
-     after that, onChange(shop) runs whenever anything changes on any device,
-     and onChange(null) if this user loses access. Sales: the last `days` days, plus older unpaid pay-later sales. */
-  watchShop(ws, onChange, days = SALES_DAYS){
+  /* Opens a shop and keeps it in sync. Resolves with the shop's data once it has loaded;
+     after that, onChange(shop) runs whenever anything changes on any device.
+     Sales and stock moves: the last `days` days, plus older unpaid pay-later sales. */
+  async watchShop(ws, onChange, days = SALES_DAYS){
     api.unsubscribe();
     const since = new Date(); since.setHours(0,0,0,0); since.setDate(since.getDate() - days);
-    const loadedFrom = dayKey(since);
-    const sources = {
-      workspace: W(ws), stores: col(ws, 'stores'), methods: col(ws, 'methods'), products: col(ws, 'products'),
-      closings: col(ws, 'closings'), members: col(ws, 'members'),
-      recent: col(ws, 'sales').where('ts', '>=', +since),
-      unpaid: col(ws, 'sales').where('unpaid', '==', true),
-      moves: col(ws, 'stockMoves').where('ts', '>=', +since),
-    };
-    const parts = {}, need = Object.keys(sources).length;
-    return new Promise((resolve, reject) => {
-      let ready = false;
-      const update = () => {
-        if (Object.keys(parts).length < need) return;
-        latest = () => assembleShop(ws, parts, loadedFrom);
-        if (!ready) { ready = true; resolve(latest()); } else onChange(latest());
-      };
-      for (const [k, ref] of Object.entries(sources)) unsubs.push(ref.onSnapshot(snap => { parts[k] = snap; update(); }, err => {
-        // stock history is new: a shop whose rules weren't republished still opens, without it
-        if (k==='moves') { console.warn('Stock history is off until firebase/firestore.rules is published', err); parts.moves = null; return update(); }
-        if (!ready) { api.unsubscribe(); reject(err); }
-        else if (err.code==='permission-denied') { api.unsubscribe(); onChange(null); }
-        else console.warn('Live update stopped', err);
-      }));
+    const w = watching = {ws, since:+since, loadedFrom:dayKey(since), onChange, cache:null, channel:null, joined:false};
+    w.cache = await fetchShop(ws, w.since);
+    if (watching!==w) return assembleShop(w);
+    const ch = sb.channel('shop-' + ws);
+    for (const t of TABLES) {
+      ch.on('postgres_changes', {event:'INSERT', schema:'public', table:t, filter:(t==='workspaces' ? 'id' : 'workspace_id') + '=eq.' + ws}, p => onRow(w, t, p));
+      ch.on('postgres_changes', {event:'UPDATE', schema:'public', table:t, filter:(t==='workspaces' ? 'id' : 'workspace_id') + '=eq.' + ws}, p => onRow(w, t, p));
+      ch.on('postgres_changes', {event:'DELETE', schema:'public', table:t}, p => onRow(w, t, p));   // deletes can't be filtered
+    }
+    ch.subscribe(status => {
+      if (watching!==w) return;
+      // reconnected after a drop: catch up on anything missed meanwhile
+      if (status==='SUBSCRIBED' && w.joined) api.refresh().catch(e => console.warn('Catch-up failed', e));
+      if (status==='SUBSCRIBED') w.joined = true;
     });
+    w.channel = ch;
+    return assembleShop(w);
   },
-  /* the open shop as the listeners last saw it (includes this device's own unsaved writes) */
-  currentShop: () => latest ? latest() : null,
-  unsubscribe(){ unsubs.forEach(f => f()); unsubs = []; latest = null; },
+  /* the open shop as this device last saw it */
+  currentShop: () => watching && watching.cache ? assembleShop(watching) : null,
+  /* loads the open shop again from the database (after bulk changes, or coming back online) */
+  async refresh(){
+    const w = watching; if (!w) return null;
+    try { w.cache = await fetchShop(w.ws, w.since); }
+    catch (e) { if (e.code==='permission-denied' && watching===w) { w.onChange(null); return null; } throw e; }
+    return watching===w ? assembleShop(w) : null;
+  },
+  unsubscribe(){
+    if (watching && watching.channel) sb.removeChannel(watching.channel);
+    if (approvalCh) sb.removeChannel(approvalCh);
+    watching = null; approvalCh = null;
+  },
 
   /* sales or stock moves from older days (`from` to `to` inclusive), for History and Reports */
   async between(ws, name, from, to){
     const a = new Date(from + 'T00:00'), b = new Date(to + 'T00:00'); b.setDate(b.getDate() + 1);
-    const snap = await col(ws, name).where('ts', '>=', +a).where('ts', '<', +b).get();
-    return docsOf(snap).map(name==='sales' ? toSale : toMove).sort((x,y) => x.ts-y.ts);
+    const sales = name==='sales';
+    const rows = await qAll(() => sb.from(sales ? 'sales' : 'stock_moves').select('*').eq('workspace_id', ws).gte('ts', +a).lt('ts', +b).order('ts').order('id'));
+    return rows.map(sales ? toSale : toMove);
   },
   /* every sale ever, and all stock history, for backups */
-  allSales: async ws => docsOf(await col(ws, 'sales').get()).map(toSale).sort((a,b) => a.ts-b.ts),
-  allMoves: ws => col(ws, 'stockMoves').get().then(s => docsOf(s).map(toMove).sort((a,b) => a.ts-b.ts), () => []),
+  allSales: async ws => (await qAll(() => sb.from('sales').select('*').eq('workspace_id', ws).order('ts').order('id'))).map(toSale),
+  allMoves: async ws => (await qAll(() => sb.from('stock_moves').select('*').eq('workspace_id', ws).order('ts').order('id'))).map(toMove),
 
   /* ---------- businesses (stores) ---------- */
   async addStore(ws, name, prefix){
-    if (!(await col(ws, 'stores').where('prefix', '==', prefix).limit(1).get()).empty) throw new Error('Another business already uses that receipt prefix.');
-    const ref = col(ws, 'stores').doc(), row = {name, prefix, seq:0, createdAt:Date.now()};
-    await ref.set(row);
-    return toStore({id:ref.id, ...row});
+    try { return toStore(await q(sb.from('stores').insert({workspace_id:ws, name, prefix, seq:0, created_at:Date.now()}).select().single())); }
+    catch (e) { if (e.code==='23505') throw new Error('Another business already uses that receipt prefix.'); throw e; }
   },
   async updateStore(id, patch){
-    if (patch.prefix) {
-      const same = await col(curWs(), 'stores').where('prefix', '==', patch.prefix).get();
-      if (same.docs.some(d => d.id!==id)) throw new Error('Another business already uses that receipt prefix.');
-    }
-    await col(curWs(), 'stores').doc(id).update(patch);
+    try { await q(sb.from('stores').update(patch).eq('id', id)); }
+    catch (e) { if (e.code==='23505') throw new Error('Another business already uses that receipt prefix.'); throw e; }
   },
-  /* takes the business's products, stock history and closings with it; refused if it has sales */
+  /* takes the business's products (and their photos), stock history and closings with it; refused if it has sales */
   async deleteStore(id){
     const ws = curWs();
-    if (!(await col(ws, 'sales').where('storeId', '==', id).limit(1).get()).empty) throw new Error('This business has recorded sales, so it can’t be deleted. Rename it instead.');
-    const [prods, closes, moves] = await Promise.all([col(ws, 'products').where('storeId', '==', id).get(), col(ws, 'closings').where('storeId', '==', id).get(),
-      col(ws, 'stockMoves').where('storeId', '==', id).get().catch(() => ({docs:[]}))]);
-    await inBatches([...prods.docs, ...closes.docs, ...moves.docs].map(d => d.ref), (b, ref) => b.delete(ref));
-    await col(ws, 'stores').doc(id).delete();
+    if ((await q(sb.from('sales').select('id').eq('workspace_id', ws).eq('store_id', id).limit(1))).length)
+      throw new Error('This business has recorded sales, so it can’t be deleted. Rename it instead.');
+    const photos = (await qAll(() => sb.from('products').select('photo_path').eq('store_id', id).not('photo_path', 'is', null).order('id'))).map(r => r.photo_path);
+    await q(sb.from('stores').delete().eq('id', id));
+    if (photos.length) await sb.storage.from(PHOTO_BUCKET).remove(photos).catch(e => console.warn('Photos not deleted', e));
   },
 
   /* ---------- payment methods ---------- */
   async addMethod(ws, m){
-    const ref = col(ws, 'methods').doc(), row = {name:m.name, kind:m.kind, active:m.active!==false, qr:m.qr || null, account:m.account || '', createdAt:Date.now()};
-    await ref.set(row);
-    return toMethod({id:ref.id, ...row});
+    const row = {workspace_id:ws, name:m.name, kind:m.kind, active:m.active!==false, qr:m.qr || null, account:m.account || '', created_at:Date.now()};
+    return toMethod(await q(sb.from('payment_methods').insert(row).select().single()));
   },
-  updateMethod: (id, m) => col(curWs(), 'methods').doc(id).update({name:m.name, kind:m.kind, active:m.active, qr:m.qr || null, account:m.account || ''}),
+  updateMethod: (id, m) => q(sb.from('payment_methods').update({name:m.name, kind:m.kind, active:m.active, qr:m.qr || null, account:m.account || ''}).eq('id', id)),
   async deleteMethod(id){
-    const ws = curWs();
-    if (!(await col(ws, 'sales').where('methodId', '==', id).limit(1).get()).empty) throw new Error('This method is used in past sales. Turn it off instead so old receipts still show it.');
-    await col(ws, 'methods').doc(id).delete();
+    try { await q(sb.from('payment_methods').delete().eq('id', id)); }
+    catch (e) { if (e.code==='23503') throw new Error('This method is used in past sales. Turn it off instead so old receipts still show it.'); throw e; }
   },
 
   /* ---------- products ---------- */
   /* list items may carry id/created_at (used by Undo to put a deleted product back exactly) */
   async addProducts(ws, storeId, list){
     const t = Date.now();
-    const rows = list.map((p, i) => ({id: p.id || col(ws, 'products').doc().id, storeId, ...productDoc(p), createdAt: p.created_at || t + i}));
-    await inBatches(rows, (b, {id, ...row}) => b.set(col(ws, 'products').doc(id), row));
-    return rows.map(toProduct);
+    const rows = list.map((p, i) => ({id: p.id || crypto.randomUUID(), workspace_id:ws, store_id:storeId, ...productRow(p), created_at: p.created_at || t + i}));
+    return (await inChunks(rows, chunk => q(sb.from('products').insert(chunk).select()))).map(toProduct);
   },
   /* stock is only written when {stock:true}: otherwise a sale on another phone a moment ago could be undone */
   async updateProduct(id, p, {stock = false} = {}){
-    const ref = col(curWs(), 'products').doc(id), patch = productDoc(p);
+    const patch = productRow(p);
     if (!stock) delete patch.stock;
-    await ref.update(patch);
-    return toProduct({id, ...(await ref.get()).data()});
+    return toProduct(await q(sb.from('products').update(patch).eq('id', id).select().single()));
   },
-  deleteProduct: id => col(curWs(), 'products').doc(id).delete(),
+  deleteProduct: id => q(sb.from('products').delete().eq('id', id)),
+  /* an id for a product that isn't saved yet, so its photo can be uploaded under it first */
+  newProductId: () => crypto.randomUUID(),
+
+  /* ---------- product photos (Supabase Storage) ---------- */
+  photosOn: () => !!sb,
+  /* uploads an image already shrunk by photos.js; returns the fields to save on the product.
+     Every upload gets a new file name, so no phone keeps showing an old cached picture. */
+  async uploadPhoto(ws, pid, blob){
+    const ext = {'image/webp':'webp', 'image/png':'png'}[blob.type] || 'jpg', path = `${ws}/${pid}/${makeId()}.${ext}`;
+    await q(sb.storage.from(PHOTO_BUCKET).upload(path, blob, {contentType: blob.type || 'image/jpeg', cacheControl:'31536000', upsert:false}));
+    return {photo: sb.storage.from(PHOTO_BUCKET).getPublicUrl(path).data.publicUrl, photoPath: path};
+  },
+  /* removing a photo that's already gone is fine */
+  deletePhoto(path){
+    if (!sb || typeof path!=='string' || !path) return Promise.resolve();
+    return sb.storage.from(PHOTO_BUCKET).remove([path]).then(({error}) => { if (error) console.warn('Photo not deleted', path, error); });
+  },
 
   /* ---------- stock ---------- */
   /* Owner: receives a delivery (kind 'restock'), or corrects stock by hand ('adjust' adds or removes, 'count' sets what was counted).
-     One transaction reads each product's stock, changes it and logs the change in stockMoves, so it can't clash with a sale.
-     lines: [{pid, qty}] (change; deliveries may add cost per unit) or [{pid, count}] (counted on hand).
-     A product that wasn't tracked starts being tracked from what was received or counted. */
-  moveStock({store, kind, lines, supplier, ref, note, reason, updateCost, byName}){
-    const ws = curWs(), me = uid(), byPid = new Map();
+     The database changes each product's stock and logs it in one transaction (move_stock in schema.sql), so it can't clash with a sale.
+     lines: [{pid, qty}] (change; deliveries may add cost per unit) or [{pid, count}] (counted on hand). */
+  async moveStock({store, kind, lines, supplier, ref, note, reason, updateCost, byName}){
+    const byPid = new Map();
     for (const l of lines || []) {   // the same product twice adds up
       const had = byPid.get(l.pid);
       byPid.set(l.pid, had && l.count==null ? {...had, qty:r2(+had.qty + +l.qty), cost:l.cost ?? had.cost} : {...l});
     }
-    if (!byPid.size) return Promise.reject(new Error('Add at least one item.'));
-    return fdb.runTransaction(async tx => {
-      const want = [...byPid.values()], snaps = await Promise.all(want.map(l => tx.get(col(ws, 'products').doc(l.pid))));
-      const items = snaps.map((p, i) => {
-        const l = want[i];
-        if (!p.exists || p.get('storeId')!==store) throw new Error('A product in this list was deleted. Remove it and try again.');
-        const before = p.get('stock'), base = before==null ? 0 : +before, after = r2(l.count!=null ? +l.count : base + +l.qty);
-        if (!isFinite(after)) throw new Error('Enter a quantity for ' + p.get('name') + '.');
-        if (after < 0) throw new Error(`${p.get('name')} can’t go below zero. Only ${base} ${p.get('unit')} in stock.`);
-        const cost = l.cost==null || l.cost==='' || isNaN(l.cost) ? null : r2(+l.cost);
-        tx.update(p.ref, kind==='restock' && updateCost && cost!=null ? {stock:after, cost} : {stock:after});
-        return {pid:p.id, name:p.get('name'), unit:p.get('unit'), qty:r2(after - base), cost, before: before==null ? null : base, after};
-      });
-      const doc = col(ws, 'stockMoves').doc(), row = {
-        storeId:store, kind, ts:Date.now(), items, total:r2(items.reduce((a, it) => a + (it.cost || 0) * Math.max(0, it.qty), 0)),
-        supplier:(supplier || '').trim(), ref:(ref || '').trim(), note:(note || '').trim(), reason:reason || '', byName:byName || '', byUser:me,
-      };
-      tx.set(doc, row);
-      return toMove({id:doc.id, ...row});
-    });
+    if (!byPid.size) throw new Error('Add at least one item.');
+    return toMove(await q(sb.rpc('move_stock', {p_ws:curWs(), p_store:store, p_kind:kind, p_lines:[...byPid.values()],
+      p_supplier:supplier || '', p_ref:ref || '', p_note:note || '', p_reason:reason || '', p_update_cost:!!updateCost, p_by_name:byName || ''})));
   },
-  /* restoring a backup: puts old stock history back as it was (stock itself isn't touched) */
+  /* restoring a backup: puts old stock history back as it was (stock itself isn't touched); skips entries already there */
   async insertMoves(ws, rows){
     const me = uid();
-    await inBatches(rows, (b, {id, ...r}) => b.set(col(ws, 'stockMoves').doc(id), {...r, byUser:me}));
+    await inChunks(rows.map(r => ({id:String(r.id), workspace_id:ws, store_id:r.storeId, kind:r.kind, ts:r.ts, items:r.items || [], total:+r.total || 0,
+      supplier:(r.supplier || '').slice(0, 60), ref:(r.ref || '').slice(0, 60), note:(r.note || '').slice(0, 200), reason:(r.reason || '').slice(0, 60),
+      by_name:(r.byName || '').slice(0, 80), by_user:me})), chunk => q(sb.from('stock_moves').upsert(chunk, {onConflict:'id', ignoreDuplicates:true})));
   },
 
   /* ---------- sales ---------- */
-  /* One transaction gives the next receipt number and takes items out of stock,
+  /* The database gives the next receipt number and takes items out of stock in one transaction (record_sale in schema.sql),
      so two phones selling at once can't get the same receipt number or oversell. */
-  recordSale({store, items, method, tendered, customer, ref, ts, late, byName}){
-    const ws = curWs(), me = uid();
-    if (!items || !items.length) return Promise.reject(new Error('The sale has no items.'));
-    return fdb.runTransaction(async tx => {
-      const stRef = col(ws, 'stores').doc(store), pids = [...new Set(items.map(it => it.pid).filter(Boolean))];
-      const [st, pm, ...prods] = await Promise.all([tx.get(stRef), tx.get(col(ws, 'methods').doc(method)), ...pids.map(id => tx.get(col(ws, 'products').doc(id)))]);
-      if (!st.exists) throw new Error('You are not allowed to record sales here.');
-      if (!pm.exists) throw new Error('Pick a payment method.');
-      const credit = pm.get('kind')==='credit';
-      if (credit && !(customer || '').trim()) throw new Error('Enter the customer’s name.');
-      let total = 0; const qty = {};
-      for (const it of items) {
-        const q = +it.qty;
-        if (!(q > 0)) throw new Error('Each item needs a quantity above 0.');
-        total += it.price * q;
-        if (it.pid) qty[it.pid] = (qty[it.pid] || 0) + q;
-      }
-      const stock = prods.filter(p => p.exists && p.get('storeId')===store && p.get('stock')!=null);
-      for (const p of stock) if (p.get('stock') < qty[p.id]) throw new Error(`Only ${p.get('stock')} ${p.get('unit')} of ${p.get('name')} left in stock.`);
-      const seq = (st.get('seq') || 0) + 1, receiptNo = st.get('prefix') + '-' + pad(seq, 4), saleRef = col(ws, 'sales').doc(saleId(receiptNo));
-      if ((await tx.get(saleRef)).exists) throw new Error('Receipt ' + receiptNo + ' already exists. Change this business’s receipt prefix in Settings.');
-      const now = Date.now(), sale = {
-        storeId:store, receiptNo, ts: ts || now, items, total:r2(total), methodId:method,
-        tendered: tendered ?? null, customer: (customer || '').trim() || null, ref: (ref || '').trim() || null,
-        late:!!late, recordedTs:now, paidTs:null, voided:null, unpaid:credit, byName:byName || '', byUser:me,
-      };
-      stock.forEach(p => tx.update(p.ref, {stock:r2(p.get('stock') - qty[p.id])}));
-      tx.update(stRef, {seq});
-      tx.set(saleRef, sale);
-      return toSale({id:saleRef.id, ...sale});
-    });
+  recordSale: async ({store, items, method, tendered, customer, ref, ts, late, byName}) => {
+    if (!items || !items.length) throw new Error('The sale has no items.');
+    return toSale(await q(sb.rpc('record_sale', {p_ws:curWs(), p_store:store, p_items:items.map(({pid, name, price, qty, unit}) => ({pid, name, price, qty, unit})),
+      p_method:method, p_tendered:tendered ?? null, p_customer:customer ?? null, p_ref:ref ?? null, p_ts:ts || null, p_late:!!late, p_by_name:byName || ''})));
   },
   /* owner: void with a reason and put the items back in stock */
-  voidSale(saleUuid, reason, byName){
-    const ws = curWs();
-    return fdb.runTransaction(async tx => {
-      const ref = col(ws, 'sales').doc(saleUuid), s = await tx.get(ref);
-      if (!s.exists) throw new Error('That sale no longer exists.');
-      if (s.get('voided')) throw new Error('This sale is already voided.');
-      if (!(reason || '').trim()) throw new Error('Enter a reason for voiding.');
-      const items = s.get('items') || [], pids = [...new Set(items.map(it => it.pid).filter(Boolean))];
-      const prods = (await Promise.all(pids.map(id => tx.get(col(ws, 'products').doc(id))))).filter(p => p.exists && p.get('stock')!=null);
-      for (const p of prods) tx.update(p.ref, {stock:r2(p.get('stock') + items.filter(it => it.pid===p.id).reduce((a, it) => a + +it.qty, 0))});
-      const patch = {voided:{reason:reason.trim(), ts:Date.now(), by:byName || ''}, unpaid:false};
-      tx.update(ref, patch);
-      return toSale({id:ref.id, ...s.data(), ...patch});
-    });
-  },
-  async markPaid(saleUuid){
-    const ref = col(curWs(), 'sales').doc(saleUuid), patch = {paidTs:Date.now(), unpaid:false};
-    await ref.update(patch);
-    return toSale({id:ref.id, ...(await ref.get()).data(), ...patch});
-  },
+  voidSale: async (saleUuid, reason, byName) => toSale(await q(sb.rpc('void_sale', {p_sale:saleUuid, p_reason:reason, p_by_name:byName || ''}))),
+  markPaid: async saleUuid => toSale(await q(sb.from('sales').update({paid_ts:Date.now(), unpaid:false}).eq('id', saleUuid).select().single())),
   /* owner-only bulk insert (sample data, restoring a backup); skips receipt numbers that already exist.
-     rows use the sales document fields: {storeId, receiptNo, ts, items, total, methodId, …} */
+     rows: {storeId, receiptNo, ts, items, total, methodId, tendered, customer, ref, late, recordedTs, paidTs, voided, byName} */
   async insertSales(ws, rows){
-    const me = uid(), fresh = [];
-    for (let i = 0; i < rows.length; i += 30) {
-      const chunk = rows.slice(i, i + 30), ids = chunk.map(r => saleId(r.receiptNo));
-      const have = new Set((await col(ws, 'sales').where(firebase.firestore.FieldPath.documentId(), 'in', ids).get()).docs.map(d => d.id));
-      fresh.push(...chunk.filter((r, j) => !have.has(ids[j])));
-    }
-    await inBatches(fresh, (b, r) => b.set(col(ws, 'sales').doc(saleId(r.receiptNo)), {
-      tendered:null, customer:null, ref:null, late:false, paidTs:null, voided:null, byName:'', ...r,
-      recordedTs: r.recordedTs || r.ts, unpaid: kindOf(r.methodId)==='credit' && !r.paidTs && !r.voided, byUser:me}));
+    const me = uid();
+    await inChunks(rows.map(r => saleRow(ws, me, r)), chunk => q(sb.from('sales').upsert(chunk, {onConflict:'workspace_id,receipt_no', ignoreDuplicates:true})));
   },
   async clearSales(ws){
-    const [sales, closes, stores] = await Promise.all([col(ws, 'sales').get(), col(ws, 'closings').get(), col(ws, 'stores').get()]);
-    await inBatches([...closes.docs, ...sales.docs].map(d => d.ref), (b, ref) => b.delete(ref));
-    await inBatches(stores.docs.map(d => d.ref), (b, ref) => b.update(ref, {seq:0}));
+    await q(sb.from('closings').delete().eq('workspace_id', ws));
+    await q(sb.from('sales').delete().eq('workspace_id', ws));
+    await q(sb.from('stores').update({seq:0}).eq('workspace_id', ws));
   },
   async saveClosing(ws, c){
-    const id = c.store + '_' + c.date, row = {storeId:c.store, day:c.date, expected:c.expected, counted:c.counted, diff:c.diff, byName:c.by || '', createdAt:Date.now()};
-    await col(ws, 'closings').doc(id).set(row);
-    return toClosing({id, ...row});
+    const id = c.store + '_' + c.date, row = {id, workspace_id:ws, store_id:c.store, day:c.date, expected:c.expected, counted:c.counted, diff:c.diff, by_name:c.by || '', created_at:Date.now()};
+    return toClosing(await q(sb.from('closings').upsert(row).select().single()));
+  },
+
+  /* ---------- online payments (PayMongo, through supabase/functions/paymongo) ---------- */
+  paymongo: {
+    connect: (ws, secretKey) => callServer('connect', {ws, secretKey}),
+    disconnect: ws => callServer('disconnect', {ws}),
+    /* mode 'qr' (QR Ph code on screen) or 'link' (checkout page to send); resolves with the sale's new `pay` */
+    charge: (saleUuid, mode) => callServer('charge', {ws:curWs(), saleId:saleUuid, mode}).then(r => r.pay),
+    /* the customer didn't pay: voids the sale and puts its items back in stock (any member may do this, unlike voidSale) */
+    cancel: saleUuid => callServer('cancel', {ws:curWs(), saleId:saleUuid}),
   },
 
   /* ---------- people ---------- */
   setMember(ws, userId, role, status){
     if (userId===uid()) return Promise.reject(new Error('You can’t change your own role or status. Ask another owner.'));
-    return col(ws, 'members').doc(userId).update({role, status});
+    return q(sb.from('members').update({role, status}).eq('workspace_id', ws).eq('user_id', userId));
   },
   removeMember(ws, userId){
     if (userId===uid()) return Promise.reject(new Error('You can’t remove yourself.'));
-    return col(ws, 'members').doc(userId).delete();
+    return q(sb.from('members').delete().eq('workspace_id', ws).eq('user_id', userId));
   },
   /* renames the sign-in account, the profile, and every shop membership */
   async updateMyName(userId, name){
     await fbAuth.currentUser.updateProfile({displayName:name});
-    await fdb.collection('users').doc(userId).set({name}, {merge:true});
-    const mine = await fdb.collectionGroup('members').where('uid', '==', userId).get();
-    await Promise.all(mine.docs.map(d => d.ref.update({name})));
+    await q(sb.from('profiles').update({name}).eq('id', userId));
+    await q(sb.from('members').update({name}).eq('user_id', userId));
   },
 };
+
+/* runs the PayMongo server function (supabase/functions/paymongo) and returns what it sends back */
+async function callServer(action, body){
+  if (!sb) throw new Error('Online payments need the server functions. See README → PayMongo.');
+  const {data, error} = await sb.functions.invoke('paymongo', {body:{action, ...body}});
+  if (!error) return data;
+  let msg = '';
+  try { const r = error.context; if (r && typeof r.json==='function') { const j = await r.json(); msg = j && j.error; if (r.status===404 && !msg) msg = 'not-found'; } } catch (e) {}
+  if (!msg || msg==='not-found' || /Failed to send a request|FunctionsFetchError|404/i.test(msg + ' ' + error.message))
+    throw new Error(msg && msg!=='not-found' ? msg : 'The payment server isn’t set up yet. Deploy supabase/functions (README → PayMongo).');
+  throw new Error(msg);
+}

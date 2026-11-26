@@ -84,8 +84,9 @@ async function importBackup(file){
     const sid = storeMap[oldStoreId]; if (!sid) continue;
     const have = db.products[sid] || [];
     const fresh = (list||[]).filter(p => p && p.name && +p.price > 0 && !have.some(x => x.name.toLowerCase()===p.name.toLowerCase()));
-    const saved = await api.addProducts(ws, sid, fresh.map(p => ({name:p.name, category:p.category||'', sku:p.sku||'', price:+p.price, cost:p.cost==null ? null : Math.max(0,+p.cost),
-      unit:p.unit||'pc', step:+p.step||1, stock:p.stock==null ? null : Math.max(0,+p.stock), reorder:p.reorder==null ? null : Math.max(0,+p.reorder), active:p.active!==false})));
+    const saved = await api.addProducts(ws, sid, fresh.map(p => ({name:String(p.name).slice(0, 100), category:String(p.category||'').slice(0, 40), sku:String(p.sku||'').slice(0, 40),
+      price:+p.price, cost:p.cost==null ? null : Math.max(0,+p.cost),
+      unit:clean(p.unit, 12) || 'pc', step:+p.step||1, stock:p.stock==null ? null : Math.max(0,+p.stock), reorder:p.reorder==null ? null : Math.max(0,+p.reorder), active:p.active!==false})));
     fresh.forEach((p, i) => productMap[p.id] = saved[i].id);
     (list||[]).forEach(p => { const ex = have.find(x => x.name.toLowerCase()===String(p.name).toLowerCase()); if (ex) productMap[p.id] = ex.id; });
   }

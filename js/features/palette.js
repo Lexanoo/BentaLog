@@ -28,7 +28,7 @@ function palItems(q){
   const found = [...acts, ...go].filter(x => hit(x.label, x.kw)).sort((a, b) => starts(b.label) - starts(a.label)).slice(0, 6);
   const prods = products().filter(p => hit(p.name, p.sku, p.category)).sort((a, b) => starts(b.name) - starts(a.name)).slice(0, 6).map(p => ({group:'Products', ic:'sell', label:p.name,
     sub:[money(p.price), p.stock==null ? '' : stockState(p)==='out' ? 'out of stock' : fmtQty(p.stock, p.unit) + ' left', p.sku && 'SKU ' + p.sku].filter(Boolean).join(' · '),
-    hint:p.active===false ? 'Hidden' : 'Add to sale', run:() => sellFromPalette(p)}));
+    hint:p.active===false ? 'Hidden' : 'Add to sale', pic:p.photo ? p : null, run:() => sellFromPalette(p)}));
   const qq = q.trim().toLowerCase();
   const receipts = qq.length >= 2 ? storeSales().filter(s => s.id.toLowerCase().includes(qq) || (s.customer || '').toLowerCase().includes(qq)).slice(-5).reverse()
     .map(s => ({group:'Receipts', ic:'history', label:s.id + (s.customer ? ' · ' + s.customer : ''), sub:money(s.total) + ' · ' + fmtWhen(s.ts) + (s.voided ? ' · voided' : ''), run:() => { state.openId = s.id; state.voidMode = false; }})) : [];
@@ -54,7 +54,7 @@ function paletteList(){
   let group = '';
   return palHits.map((h, k) => `${h.group!==group ? `<div class="pal-group">${esc(group = h.group)}</div>` : ''}
     <button class="pal-item" role="option" id="pal${k}" aria-selected="${k===state.modal.i}" data-act="palGo" data-i="${k}" tabindex="-1">
-      <span class="pal-ic">${icon(h.ic)}</span><span class="pal-t"><b>${esc(h.label)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span>${h.hint ? `<span class="pal-hint">${esc(h.hint)}</span>` : ''}</button>`).join('');
+      ${h.pic ? pimg(h.pic, 'pal') : `<span class="pal-ic">${icon(h.ic)}</span>`}<span class="pal-t"><b>${esc(h.label)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span>${h.hint ? `<span class="pal-hint">${esc(h.hint)}</span>` : ''}</button>`).join('');
 }
 /* typing and arrows redraw only the list, so the box keeps focus */
 function palUpdate(){

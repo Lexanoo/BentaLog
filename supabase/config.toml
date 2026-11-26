@@ -1,0 +1,16 @@
+# Supabase CLI settings for BentaLog (supabase/functions).
+project_id = "bentalog"
+
+# Sign-in is Firebase Authentication; Supabase accepts its ID tokens (also turn this on in the dashboard:
+# Authentication -> Sign In / Providers -> Third-Party Auth -> Firebase).
+[auth.third_party.firebase]
+enabled = true
+project_id = "bentalog-c934e"
+
+# The functions check callers themselves: paymongo verifies the Firebase ID token,
+# paymongo-webhook verifies PayMongo's signature. Supabase's own sign-in check would refuse both.
+[functions.paymongo]
+verify_jwt = false
+
+[functions.paymongo-webhook]
+verify_jwt = false

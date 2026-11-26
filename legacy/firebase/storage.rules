@@ -1,0 +1,35 @@
+rules_version = '2';
+
+// BentaLog security rules for Cloud Storage (product photos).
+// Publish them in Firebase console -> Storage -> Rules, or with the Firebase CLI: firebase deploy --only storage
+// The first time, Firebase asks to let Storage read Firestore (it checks shop membership there): allow it.
+//
+// Photos live at workspaces/{shop}/products/{product}/{file}.
+// Active members of the shop can see them; only owners can add or remove them.
+// Uploads must be a picture under 2 MB (the app shrinks photos to about 100 KB before uploading).
+// Everything else in the bucket is closed.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function member(ws) {
+      return firestore.get(/databases/(default)/documents/workspaces/$(ws)/members/$(request.auth.uid)).data;
+    }
+    function isMember(ws) { return request.auth != null && member(ws).status == 'active'; }
+    function isOwner(ws) { return isMember(ws) && member(ws).role == 'owner'; }
+
+    match /workspaces/{ws}/products/{pid}/{file} {
+      allow read: if isMember(ws);
+      allow create: if isOwner(ws)
+        && file.matches('[a-z0-9]{8,40}[.](webp|jpg|png)')
+        && request.resource.size < 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/(webp|jpeg|png)');
+      allow update: if false;   // every upload is a new file
+      allow delete: if isOwner(ws);
+    }
+
+    match /{everything=**} {
+      allow read, write: if false;
+    }
+  }
+}

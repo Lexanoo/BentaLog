@@ -92,6 +92,8 @@ function insights({day, from, to, cur, prev, sales, v, vs, owner}){
   if (due.length) out.push(['inventory', `<b>${plural(due.length, 'product')}</b> to restock soon: ${esc(due.slice(0, 3).map(p => p.name).join(', '))}${due.length > 3 ? '…' : ''}`, owner ? ['restockSuggested', 'Restock'] : ['view', 'Inventory', 'inventory']]);
   const unpaid = storeSales().filter(s => kindOf(s.method)==='credit' && !s.paidTs && !s.voided);
   if (unpaid.length) out.push(['close', `<b>${money(unpaid.reduce((a, s) => a + s.total, 0))}</b> to collect from ${plural(unpaid.length, 'pay-later sale')}.`, ['unpaidList', 'See who']]);
+  const waiting = awaitingSales();
+  if (waiting.length) out.push(['clock', `<b>${plural(waiting.length, 'online payment')}</b> (${money(waiting.reduce((a, s) => a + s.total, 0))}) not received yet. Show the QR again, or cancel if the customer left.`, ['awaitingList', 'See them']]);
   if (owner && from===tk && day && new Date().getHours() >= 17 && daySales(tk).length && !db.closings.some(c => c.store===state.store && c.date===tk))
     out.push(['card', 'Today’s cash count isn’t saved yet.', ['view', 'Close the day', 'close']]);
   const late = all.filter(s => s.late).length, voids = all.filter(s => s.voided).length;

@@ -130,7 +130,8 @@ async function attempt(fn, {btn, errEl, label='Saving…'} = {}){
   finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = old; } }
 }
 
-/* Firebase / network errors -> sentences people can act on */
+/* Firebase sign-in / Supabase / network errors -> sentences people can act on.
+   Messages the database raises itself (supabase/schema.sql: "Only 3 pcs of Rice left in stock.") are already plain and pass through. */
 const FRIENDLY = [
   [/auth\/(invalid-credential|invalid-login-credentials|wrong-password|user-not-found)/i, 'Email or password is incorrect.'],
   [/auth\/email-already-in-use/i, 'An account with this email already exists. Sign in instead.'],
@@ -142,14 +143,27 @@ const FRIENDLY = [
   [/auth\/operation-not-allowed/i, 'This sign-in method is not turned on yet. In Firebase, open Authentication → Sign-in method.'],
   [/auth\/unauthorized-domain/i, 'This web address can’t sign in yet. In Firebase, add it under Authentication → Settings → Authorized domains.'],
   [/auth\/popup-blocked/i, 'Your browser blocked the Google window. Allow popups for this site and try again.'],
-  [/auth\/too-many-requests|resource-exhausted|too many requests/i, 'Too many attempts. Wait a minute and try again.'],
-  [/auth\/network-request-failed|unavailable|failed to fetch|networkerror|load failed|client is offline/i, 'Can’t reach the server. Check your internet connection and try again.'],
-  [/requires (an|a COLLECTION_GROUP\w*) index|index.*required/i, 'The database is missing an index. Deploy firebase/firestore.indexes.json (see README).'],
-  [/permission-denied|insufficient permissions/i, 'You don’t have permission to do that. Only owners can change this.'],
-  [/auth\/(id-token-expired|user-token-expired)/i, 'Your session expired. Sign in again.'],
+  [/auth\/too-many-requests|rate limit|too many requests/i, 'Too many attempts. Wait a minute and try again.'],
+  [/auth\/network-request-failed|failed to fetch|networkerror|load failed|network request failed|fetch failed/i, 'Can’t reach the server. Check your internet connection and try again.'],
+  [/auth\/(id-token-expired|user-token-expired)|jwt expired/i, 'Your session expired. Sign in again.'],
+  // Supabase refuses the Firebase token: Firebase isn't added under Third-Party Auth, or a different Firebase project is
+  [/Unregistered .*issuer|JWSError|no suitable key|wrong key type|invalid jwt|PGRST30[0-9]|JWT issued at future|invalid issuer|invalid audience/i, 'Supabase doesn’t accept this sign-in yet. In Supabase, add Firebase under Authentication → Third-Party Auth (see README).'],
+  [/bucket not found/i, 'Photo storage isn’t set up yet. Run supabase/schema.sql again (README → Product photos).'],
+  [/exceeded the maximum allowed size|payload too large/i, 'That photo is too large. Choose a smaller one.'],
+  [/mime type .* is not supported/i, 'Choose a picture file, like a JPG, PNG or WebP.'],
+  [/could not find the (function|table)|relation .* does not exist|schema cache/i, 'The database isn’t set up yet. Run supabase/schema.sql in the Supabase SQL Editor (see README).'],
+  [/violates row-level security|permission denied for|permission-denied|insufficient permissions/i, 'You don’t have permission to do that. Only owners can change this.'],
+  [/violates check constraint "\w*unit\w*"/i, 'Use letters and numbers for the unit, such as pc or kg.'],
+  [/violates check constraint/i, 'Something in that entry isn’t allowed (too long, negative or the wrong kind of value). Check it and try again.'],
+  [/violates foreign key constraint/i, 'That’s still used elsewhere (for example in past sales), so it can’t be removed.'],
 ];
 function friendly(e){
   const m = (e && ((e.code ? e.code + ' ' : '') + (e.message || ''))) || String(e);
+  // an owner being refused is a setup problem, not a missing role: show what refused it and why
+  if (/violates row-level security|permission denied for|permission-denied|insufficient permissions/i.test(m) && typeof isOwner==='function' && isOwner()) {
+    const where = e && e.name==='StorageApiError' ? 'photo storage' : 'the database';
+    return `Supabase refused this change in ${where}: ${String((e && e.message) || m).slice(0, 160)}`;
+  }
   for (const [re, text] of FRIENDLY) if (re.test(m)) return text;
   return (e && e.message) || m;
 }

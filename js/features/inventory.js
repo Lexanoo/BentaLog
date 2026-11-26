@@ -2,8 +2,8 @@
    Everyone can look; owners receive deliveries, adjust stock and edit products from here.
    Tap a product for its stock card: every sale, delivery and correction, with the balance after each. */
 
-const RULES_NOTE = 'Stock history is off: publish the updated <code>firebase/firestore.rules</code> in Firebase (see README) to receive and adjust stock.';
-const RULES_OFF = 'This shop’s security rules don’t allow stock history yet. Publish firebase/firestore.rules (see README), reload, and try again.';
+const RULES_NOTE = 'Stock history is off: run the updated <code>supabase/schema.sql</code> in Supabase (see README) to receive and adjust stock.';
+const RULES_OFF = 'Stock history isn’t set up yet. Run supabase/schema.sql in Supabase (see README), reload, and try again.';
 
 function viewInventory(){
   const list = products(), owner = isOwner(), v = velocity(), tracked = list.filter(p => p.stock!=null), val = stockValue(tracked);
@@ -50,12 +50,13 @@ function invRows(){
     (f==='all' || (f==='low' && stockState(p)==='low') || (f==='out' && stockState(p)==='out') || (f==='untracked' && p.stock==null) || (f==='hidden' && p.active===false)))
     .sort(sorts[state.invSort] || sorts.name);
   if (!rows.length) return `<div class="empty" style="padding:28px">No products match.</div>`;
+  const pics = usesPhotos();
   return `<div class="tbl-wrap"><table class="rtable inv"><thead><tr><th>Product</th><th>In stock</th><th>Runs out</th><th class="amt">${owner ? 'Value' : 'Worth'}</th><th class="amt">Price</th>${owner ? '<th></th>' : ''}</tr></thead><tbody>
     ${rows.map(p => { const st = stockState(p), d = daysLeft(p, v), full = Math.max(reorderAt(p) * 3, 1), sells = v[p.id] || 0;
       const margin = p.cost!=null && p.price > 0 ? (p.price - p.cost) / p.price : null;
       return `<tr class="${p.active===false ? 'dim' : ''}">
-      <td class="main"><button class="linkrow" data-act="stockCard" data-id="${p.id}"><strong>${esc(p.name)}</strong>${p.active===false ? ' <span class="pill p-paid">Hidden</span>' : ''}
-        <small>${[p.category, p.sku && 'SKU ' + p.sku].filter(Boolean).map(esc).join(' · ') || 'View stock card'}</small></button></td>
+      <td class="main"><button class="linkrow${pics ? ' has-pic' : ''}" data-act="stockCard" data-id="${p.id}">${pics ? pimg(p, 'sm') : ''}<span class="lr-t"><strong>${esc(p.name)}</strong>${p.active===false ? ' <span class="pill p-paid">Hidden</span>' : ''}
+        <small>${[p.category, p.sku && 'SKU ' + p.sku].filter(Boolean).map(esc).join(' · ') || 'View stock card'}</small></span></button></td>
       <td data-label="In stock">${p.stock==null ? '<span class="muted">Not tracked</span>' : `<div class="lvl"><span class="mono">${fmtQty(p.stock, p.unit)}</span>${st==='out' ? '<span class="pill p-void">Out</span>' : st==='low' ? '<span class="pill p-late">Low</span>' : ''}</div>
         <div class="meter m-${st}" title="Alert at ${fmtNum(reorderAt(p))}"><i style="width:${Math.min(100, Math.max(0, p.stock) / full * 100).toFixed(0)}%"></i></div>`}</td>
       <td data-label="Runs out"><span class="${d!=null && d < 3 ? 'txt-bad' : d!=null && d <= 7 ? 'txt-warn' : ''}">${fmtLeft(d)}</span>${sells ? `<small class="muted" style="display:block;font-size:12px">sells ~${fmtNum(r2(sells))}/day</small>` : ''}</td>
@@ -90,6 +91,7 @@ function stockCardModal(){
   const p = findProduct(state.modal.id); if (!p) return '';
   const owner = isOwner(), v = velocity(), ev = stockEvents(p), st = productStats(p), d = daysLeft(p, v), shown = ev.slice(0, 60);
   return `<div class="card sheet wide" data-stop role="dialog" aria-label="Stock card: ${esc(p.name)}">
+    ${p.photo ? `<div class="sc-photo">${pimg(p, 'lg')}</div>` : ''}
     <div class="cart-head"><div><h2>${esc(p.name)}</h2><small class="muted">${[p.category, p.sku && 'SKU ' + p.sku, money(p.price) + ' per ' + p.unit].filter(Boolean).map(esc).join(' · ')}</small></div>
       <button type="button" class="btn ghost" data-act="closeModal">Close</button></div>
     <div class="pstats four">

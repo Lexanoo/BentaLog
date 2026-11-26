@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>BentaLog</title>
   <meta name="description" content="Sales, inventory and reports for small shops">
+  <!-- Security: scripts only from this site, Firebase/Google (sign-in) and the Supabase library's CDN; data only to Firebase sign-in
+       and Supabase; frames only for Google's sign-in window; no plugins; forms only post here.
+       img-src allows https: because product photos, Google avatars and PayMongo QR codes come from other hosts. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com https://apis.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#F2F5F0" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0E1310" media="(prefers-color-scheme: dark)">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,13 +20,14 @@
   <div id="app"></div>
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <!-- Firebase (exposes window.firebase): app, sign-in, database -->
+  <!-- Firebase Authentication (exposes window.firebase): sign-in with email or Google -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <!-- Supabase (exposes window.supabase): database, live updates, photo storage, server functions; trusts the Firebase sign-in -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 
   <!-- App scripts. Plain scripts sharing one global scope, loaded in this order:
-       config -> core helpers -> data (Firebase) -> features (screens + their actions) -> app (rendering, events, startup) -->
+       config -> core helpers -> data (Supabase) -> features (screens + their actions) -> app (rendering, events, startup) -->
   <script src="js/config.js"></script>
   <script src="js/core/constants.js"></script>
   <script src="js/core/utils.js"></script>
@@ -39,6 +45,7 @@
   <script src="js/features/close.js"></script>
   <script src="js/features/inventory.js"></script>
   <script src="js/features/restock.js"></script>
+  <script src="js/features/photos.js"></script>
   <script src="js/features/products.js"></script>
   <script src="js/features/reports.js"></script>
   <script src="js/features/palette.js"></script>

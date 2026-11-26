@@ -59,7 +59,7 @@ function rsLines(){
   return `<div class="rs-row rs-head" aria-hidden="true"><span>Product</span><span>Received</span><span>Cost each</span><span>Total</span><span></span></div>
   ${r.lines.map((l, i) => { const p = findProduct(l.pid); if (!p) return '';
     return `<div class="rs-row">
-      <div class="rs-p"><strong>${esc(p.name)}</strong><small>${p.stock==null ? 'Not tracked yet: starts at what you receive' : `${fmtQty(p.stock, p.unit)} now → <b id="rsAfter${i}">${rsAfter(p, l)}</b>`}</small></div>
+      <div class="rs-p${usesPhotos() ? ' has-pic' : ''}">${usesPhotos() ? pimg(p, 'sm') : ''}<span class="lr-t"><strong>${esc(p.name)}</strong><small>${p.stock==null ? 'Not tracked yet: starts at what you receive' : `${fmtQty(p.stock, p.unit)} now → <b id="rsAfter${i}">${rsAfter(p, l)}</b>`}</small></span></div>
       <label class="field"><span class="rs-lbl" aria-hidden="true">Received</span><span class="sr">How many ${esc(p.name)}</span><input data-rs="qty" data-i="${i}" type="text" inputmode="decimal" data-num="2" autocomplete="off" placeholder="0" value="${esc(l.qty)}"></label>
       <label class="field"><span class="rs-lbl" aria-hidden="true">Cost each</span><span class="sr">Cost per ${esc(p.unit)}</span><input data-rs="cost" data-i="${i}" type="text" inputmode="decimal" data-num="2" autocomplete="off" placeholder="${esc(cfg().currency)} per ${esc(p.unit)}" value="${esc(l.cost)}"></label>
       <span class="rs-lt mono" id="rsLt${i}">${rsLineTotal(l)}</span>
@@ -81,7 +81,7 @@ function rsHits(){
   if (!q) return '';
   const hits = products().filter(p => [p.name, p.sku, p.category].some(x => (x || '').toLowerCase().includes(q))).slice(0, 6);
   if (!hits.length) return `<div class="empty">No product matches “${esc(q)}”.</div>`;
-  return hits.map(p => `<button type="button" class="hit-row" data-act="rsAdd" data-id="${p.id}"><span><strong>${esc(p.name)}</strong><small>${p.stock==null ? 'Not tracked' : fmtQty(p.stock, p.unit) + ' in stock'}${p.sku ? ' · SKU ' + esc(p.sku) : ''}</small></span>${icon('plus')}</button>`).join('');
+  return hits.map(p => `<button type="button" class="hit-row" data-act="rsAdd" data-id="${p.id}">${usesPhotos() ? pimg(p, 'sm') : ''}<span class="lr-t"><strong>${esc(p.name)}</strong><small>${p.stock==null ? 'Not tracked' : fmtQty(p.stock, p.unit) + ' in stock'}${p.sku ? ' · SKU ' + esc(p.sku) : ''}</small></span>${icon('plus')}</button>`).join('');
 }
 function rsEnter(){
   const q = $('#rsQ').value.trim(), p = findBySku(q) || products().find(x => [x.name, x.sku].some(y => (y || '').toLowerCase().includes(q.toLowerCase())));
@@ -123,7 +123,7 @@ function adjustModal(){
   const mode = m.mode || 'remove', reasons = ADJUST_REASONS[mode];
   return `<form id="adjustForm" class="card sheet" data-stop role="dialog" aria-label="Adjust stock of ${esc(p.name)}" novalidate>
     <div class="cart-head"><h2>Adjust stock</h2><button type="button" class="btn ghost" data-act="closeModal">Close</button></div>
-    <div class="adj-p"><strong>${esc(p.name)}</strong><span class="muted">${p.stock==null ? 'Not tracked yet' : fmtQty(p.stock, p.unit) + ' in stock'}</span></div>
+    <div class="adj-p">${p.photo ? pimg(p, 'sm') : ''}<strong>${esc(p.name)}</strong><span class="muted">${p.stock==null ? 'Not tracked yet' : fmtQty(p.stock, p.unit) + ' in stock'}</span></div>
     ${db.movesOff ? `<p class="note warn-note">${RULES_NOTE}</p>` : ''}
     <div class="seg full" role="group" aria-label="Change" data-ind="adj">${[['remove','Remove'],['add','Add'],['set','Set count']].map(([k, l]) => `<button type="button" data-act="adjMode" data-v="${k}" aria-pressed="${mode===k}">${l}</button>`).join('')}</div>
     <label class="field">${mode==='set' ? 'How many you counted' : mode==='add' ? 'How many to add' : 'How many to remove'}<input id="adjQty" type="text" inputmode="decimal" data-num="2" autocomplete="off" placeholder="0" value="${esc(m.qty || '')}" data-autofocus="always"></label>

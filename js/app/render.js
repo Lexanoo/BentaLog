@@ -2,7 +2,7 @@
 
 const VIEWS = {sell:viewSell, dash:viewDash, history:viewHistory, inventory:viewInventory, reports:viewReports, close:viewClose, users:viewUsers, settings:viewSettings};
 const MODALS = {product:productModal, user:userModal, account:accountModal, store:storeModal, method:methodModal, qr:qrModal,
-  restock:restockModal, adjust:adjustModal, stockcard:stockCardModal, move:moveModal, palette:paletteModal, scan:scanModal, more:moreModal};
+  restock:restockModal, adjust:adjustModal, stockcard:stockCardModal, move:moveModal, palette:paletteModal, scan:scanModal, more:moreModal, pay:payModal};
 
 function render(){
   const app = $('#app');

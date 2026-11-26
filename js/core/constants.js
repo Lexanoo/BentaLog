@@ -6,8 +6,14 @@ const DEFAULT_SETTINGS = {business:'My Business', currency:'₱', locale:'en-PH'
 const KINDS = {
   cash:   {label:'Cash', help:'Counts toward the cash drawer and works out change', pill:'p-cash'},
   digital:{label:'Digital or card', help:'E-wallet, bank transfer or card, with an optional reference number', pill:'p-gcash'},
+  online: {label:'Online (PayMongo)', help:'QR Ph code on screen or a payment link: GCash, Maya, bank apps, card. Marked paid by itself when the money arrives', pill:'p-online'},
   credit: {label:'Pay later', help:'Needs the customer’s name and stays unpaid until marked paid', pill:'p-utang'},
 };
+
+/* PayMongo: how the customer paid (pay.channel on a sale) and what a sale's online payment is doing (pay.status) */
+const CHANNELS = {qrph:'QR Ph', gcash:'GCash', paymaya:'Maya', card:'Card', grab_pay:'GrabPay', dob:'Online banking', dob_ubp:'UnionBank', brankas_bdo:'BDO', brankas_landbank:'Landbank', brankas_metrobank:'Metrobank', billease:'BillEase', shopee_pay:'ShopeePay'};
+const PAY_STATUS = {awaiting:['Awaiting payment','p-utang'], paid:['Paid online','p-cash'], failed:['Payment failed','p-void'], cancelled:['Cancelled','p-paid'], none:['Not charged yet','p-utang']};
+const PAYMONGO_MIN = 20;   // PayMongo's smallest charge, in pesos
 
 const ROLES = {owner:'Owner', staff:'Staff'};
 const STATUS = {active:['Active','p-cash'], pending:['Pending approval','p-utang'], disabled:['Deactivated','p-void']};
@@ -54,6 +60,7 @@ const ICONS = {
   arrow:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
   moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  camera:'<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
   user:'<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
   logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   store:'<path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M2 7h20"/><path d="M22 7v3a2 2 0 0 1-2 2a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7"/>',

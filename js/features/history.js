@@ -1,14 +1,19 @@
 /* History: sales for a date range (search; payment, status and staff filters; grouped by day; CSV export),
    and the stock log (deliveries received and stock corrected by hand).
-   Tap a sale for its receipt: the owner can void it or mark pay-later as paid. Older days load when a range reaches them. */
+   Tap a sale for its receipt: the owner can void it or mark pay-later as paid; anyone can show an online (PayMongo) sale's
+   QR code or link again, or cancel it if the customer didn't pay. Older days load when a range reaches them. */
 
 const histRange = () => rangeOf(state.histR, state.histFrom, state.histTo);
 const unpaidSales = () => storeSales().filter(s => kindOf(s.method)==='credit' && !s.paidTs && !s.voided);
+/* online sales still waiting for PayMongo (any date) */
+const awaitingSales = () => storeSales().filter(s => kindOf(s.method)==='online' && !s.voided && payState(s)!=='paid');
+/* "Paid online", "Awaiting payment"…, for online sales only */
+const payPill = s => { if (kindOf(s.method)!=='online') return ''; const [l, c] = PAY_STATUS[payState(s)] || PAY_STATUS.none; return `<span class="pill ${c}">${l}</span>`; };
 
 function filteredHist(){
   const q = state.histQ.trim().toLowerCase(), m = state.histM, [from, to] = histRange();
-  return (m==='unpaid' ? unpaidSales() : rangeSales(from, to, true)).filter(s =>
-    (m==='all' || m==='unpaid' || m===s.method || (m==='late' && s.late) || (m==='void' && s.voided)) &&
+  return (m==='unpaid' ? unpaidSales() : m==='awaiting' ? awaitingSales() : rangeSales(from, to, true)).filter(s =>
+    (m==='all' || m==='unpaid' || m==='awaiting' || m===s.method || (m==='late' && s.late) || (m==='void' && s.voided)) &&
     (state.histS==='all' || s.by===state.histS) &&
     (!q || s.id.toLowerCase().includes(q) || (s.customer||'').toLowerCase().includes(q) || (s.gref||'').toLowerCase().includes(q) || s.items.some(i => i.name.toLowerCase().includes(q)))
   ).reverse();
@@ -30,7 +35,7 @@ function histRows(){
     html += `<tr data-act="open" data-id="${s.id}" class="${s.voided ? 'voided' : ''}">
       <td class="mono h-id">${s.id}</td><td class="h-time">${fmtTime(s.ts)}</td>
       <td class="h-items">${esc(s.items.map(i => i.name).join(', '))} ${s.late ? '<span class="pill p-late">Late</span>' : ''} ${s.voided ? '<span class="pill p-void">Void</span>' : ''}</td>
-      <td class="h-pay"><span class="pill ${pillFor(s.method)}">${esc(method(s.method).name)}</span>${s.customer ? `<div class="muted" style="font-size:12px">${esc(s.customer)}${kindOf(s.method)==='credit' && !s.voided ? (s.paidTs ? ' · paid' : ' · unpaid') : ''}</div>` : ''}</td>
+      <td class="h-pay"><span class="pill ${pillFor(s.method)}">${esc(method(s.method).name)}</span>${s.customer ? `<div class="muted" style="font-size:12px">${esc(s.customer)}${kindOf(s.method)==='credit' && !s.voided ? (s.paidTs ? ' · paid' : ' · unpaid') : ''}</div>` : ''}${kindOf(s.method)==='online' && !s.voided && payState(s)!=='paid' ? `<div style="font-size:12px">${payPill(s)}</div>` : ''}</td>
       <td class="amt h-amt">${money(s.total)}</td></tr>`;
   }
   return `<div class="sumbar"><span><b>${plural(valid.length, 'sale')}</b> · ${state.histM==='unpaid' ? 'any date' : fmtRange(from, to)}${rows.length > valid.length ? ` · ${rows.length - valid.length} voided` : ''}${unpaid.length && state.histM!=='unpaid' ? ` · ${money(unpaid.reduce((a, s) => a + s.total, 0))} unpaid` : ''}</span>
@@ -63,7 +68,7 @@ function moveRows(){
 function viewHistory(){
   const tab = state.histTab, tk = todayKey(), [from, to] = histRange();
   const staff = [...new Set(storeSales().map(s => s.by).filter(Boolean))].sort();
-  const opts = [['all','All sales'], ...db.methods.map(m => [m.id, m.name]), ['unpaid','Unpaid (any date)'], ['late','Late entries'], ['void','Voided']];
+  const opts = [['all','All sales'], ...db.methods.map(m => [m.id, m.name]), ['unpaid','Unpaid (any date)'], ...(db.methods.some(m => m.kind==='online') ? [['awaiting','Awaiting online payment']] : []), ['late','Late entries'], ['void','Voided']];
   return `<div class="sec-head"><h2>History</h2>
     <div class="head-r"><div class="seg" role="group" aria-label="Show" data-ind="hist">${[['sales','Sales'],['stock','Stock']].map(([k, l]) => `<button data-act="histTab" data-v="${k}" aria-pressed="${tab===k}">${l}</button>`).join('')}</div>
     <button class="btn sm" data-act="exportHist">${icon('download')}<span>CSV</span></button></div></div>
@@ -80,7 +85,8 @@ function viewHistory(){
 
 function sheet(){
   const s = db.sales.find(x=>x.id===state.openId); if (!s) return '';
-  const owner = isOwner(), credit = kindOf(s.method)==='credit';
+  const owner = isOwner(), credit = kindOf(s.method)==='credit', online = kindOf(s.method)==='online', p = s.pay || {}, ps = online ? payState(s) : '';
+  const resume = online && !s.voided && ps!=='paid';
   return `<div class="overlay" data-act="closeSheet"><div class="card sheet" role="dialog" aria-label="Receipt ${s.id}" data-stop>
     <div class="cart-head"><h2 class="mono" style="font-size:20px">${s.id}</h2><button class="btn ghost" data-act="closeSheet">Close</button></div>
     <div class="receipt">
@@ -91,15 +97,19 @@ function sheet(){
     <dl class="meta">
       <dt>Sale time</dt><dd>${fmtDate(dayKey(s.ts))}, ${fmtTime(s.ts)}</dd>
       ${s.late?`<dt>Recorded at</dt><dd>${fmtTime(s.recordedTs)} <span class="pill p-late">Late entry</span></dd>`:''}
-      <dt>Payment</dt><dd>${esc(method(s.method).name)}${s.gref?' · ref '+esc(s.gref):''}${s.customer?' · '+esc(s.customer):''} ${credit?(s.paidTs?'<span class="pill p-paid">Paid</span>':'<span class="pill p-utang">Unpaid</span>'):''}</dd>
+      <dt>Payment</dt><dd>${esc(method(s.method).name)}${s.gref?' · ref '+esc(s.gref):''}${s.customer?' · '+esc(s.customer):''} ${credit?(s.paidTs?'<span class="pill p-paid">Paid</span>':'<span class="pill p-utang">Unpaid</span>'):''} ${payPill(s)}</dd>
+      ${online && ps==='paid'?`<dt>Paid online</dt><dd>${esc(channelName(p.channel))} · ${fmtTime(p.paidTs)}${p.paymentId?` · <span class="mono">${esc(p.paymentId)}</span>`:''}${owner && p.fee!=null?`<br><span class="muted">PayMongo fee ${money(p.fee)} · you get ${money(p.net)}</span>`:''}</dd>`:''}
       <dt>Recorded by</dt><dd>${esc(s.by)}</dd>
       ${s.voided?`<dt>Voided</dt><dd>${esc(s.voided.reason)} · ${esc(s.voided.by)}, ${fmtTime(s.voided.ts)}</dd>`:''}
     </dl>
+    ${p.afterVoid?`<p class="err" style="margin:0">The customer paid ${money(s.total)} after this sale was voided. Refund it in the PayMongo dashboard, or record the sale again.</p>`:''}
+    ${resume?`<div class="actions"><button class="btn primary" data-act="payOpen" data-id="${s.uuid}">${ps==='awaiting' && !payExpired(p) ? 'Show the QR code or link' : 'Charge again or cancel'}</button></div>`:''}
     ${s.voided?'':(owner?`
       ${state.voidMode?`<label class="field">Reason for voiding<input id="voidReason" placeholder="e.g. Customer returned item" value="${esc(state.voidReason)}"></label>
+        ${online && ps==='paid'?'<p class="note">Voiding doesn’t send the money back. Refund it in the PayMongo dashboard too.</p>':''}
         <div class="actions"><button class="btn danger" data-act="confirmVoid" ${state.voidReason.trim()?'':'disabled'} id="cvBtn">Void ${s.id}</button><button class="btn" data-act="cancelVoid">Keep sale</button></div>`
       :`<div class="actions">${credit&&!s.paidTs?`<button class="btn primary" data-act="paid">Mark as paid</button>`:''}<button class="btn" data-act="voidMode">Void this sale</button></div>`}`
-      :`<div class="lock">Only the owner can void a sale or mark it as paid. The record stays in history either way.</div>`)}
+      :resume?'':`<div class="lock">Only the owner can void a sale or mark it as paid. The record stays in history either way.</div>`)}
   </div></div>`;
 }
 
@@ -137,7 +147,7 @@ function exportHist(){
   const name = `${store().prefix}-${sales ? 'sales' : 'stock'}-${sales && state.histM==='unpaid' ? 'unpaid' : from + (from===to ? '' : '-to-' + to)}.csv`;
   if (sales) downloadCsv(name, [['Receipt','Date','Time','Items','Payment','Customer','Reference','Total','Status','Late entry','Recorded by'],
     ...filteredHist().reverse().map(s => [s.id, dayKey(s.ts), fmtTime(s.ts), s.items.map(i => i.name + ' x ' + (+i.qty)).join('; '), method(s.method).name,
-      s.customer || '', s.gref || '', s.total, s.voided ? 'Voided: ' + s.voided.reason : kindOf(s.method)==='credit' && !s.paidTs ? 'Unpaid' : 'Paid', s.late ? 'Yes' : '', s.by])]);
+      s.customer || '', s.gref || '', s.total, s.voided ? 'Voided: ' + s.voided.reason : kindOf(s.method)==='credit' && !s.paidTs ? 'Unpaid' : kindOf(s.method)==='online' && payState(s)!=='paid' ? 'Awaiting online payment' : 'Paid', s.late ? 'Yes' : '', s.by])]);
   else downloadCsv(name, [['Date','Time','Type','Product','Change','Unit','Before','After', ...(owner ? ['Cost each'] : []),'Supplier','Invoice no.','Reason','Note','By'],
     ...filteredMoves().reverse().flatMap(m => m.items.map(it => [dayKey(m.ts), fmtTime(m.ts), (MOVE_KINDS[m.kind] || [m.kind])[0], it.name, it.qty, it.unit,
       it.before ?? '', it.after, ...(owner ? [it.cost ?? ''] : []), m.supplier, m.ref, m.reason, m.note, m.by]))]);

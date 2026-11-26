@@ -1,4 +1,6 @@
-/* Sell screen: product grid, cart, payment and recording a sale. */
+/* Sell screen: product grid, cart, payment and recording a sale.
+   Online (PayMongo) sales are recorded first, like any sale (receipt number, stock), then charged:
+   the payment dialog shows a QR Ph code or a payment link and turns to "Paid" when PayMongo's webhook says so. */
 
 function nudge(){
   const now = new Date(), h = now.getHours();
@@ -15,8 +17,10 @@ function sellGrid(){
   const list = products().filter(p => p.active!==false && (state.cat==='all' || p.category===state.cat) &&
     (!q || p.name.toLowerCase().includes(q) || (p.sku||'').toLowerCase().includes(q) || (p.category||'').toLowerCase().includes(q)));
   if (!list.length) return `<div class="empty card" style="grid-column:1/-1">${products().some(p=>p.active!==false) ? 'No products match.' : 'No products on sale in ' + esc(store().name) + ' yet.' + (isOwner()?'<div style="margin-top:10px"><button class="btn primary" data-act="goProducts">+ Add products</button></div>':' Ask the owner to add some.')}</div>`;
+  // once any product has a photo, every tile gets a picture area (initials for the rest) so the grid lines up
+  const pics = usesPhotos();
   return list.map(p=>{ const st = stockState(p); return `
-    <div class="tag-wrap${isOwner()?' own':''}"><button class="tag" data-act="add" data-id="${p.id}" ${st==='out'?'disabled':''}><span class="tag-price">${money0(p.price)}</span><span class="tag-name">${esc(p.name)}</span><span class="tag-unit">per ${esc(p.unit)}${st==='out'?' · <span class="low">Out of stock</span>':st?` · <span class="${st==='low'?'low':''}">${fmtQty(p.stock,p.unit)} left</span>`:''}</span></button>${isOwner()?`<button class="tag-edit" data-act="editProduct" data-id="${p.id}" aria-label="Edit ${esc(p.name)}" title="Edit product">${PENCIL}</button>`:''}</div>`}).join('');
+    <div class="tag-wrap${isOwner()?' own':''}${pics?' pic':''}"><button class="tag" data-act="add" data-id="${p.id}" ${st==='out'?'disabled':''} aria-label="Add ${esc(p.name)}, ${esc(money(p.price))}">${pics ? `<span class="tag-pic">${pimg(p)}</span>` : ''}<span class="tag-price">${money0(p.price)}</span><span class="tag-name">${esc(p.name)}</span><span class="tag-unit">per ${esc(p.unit)}${st==='out'?' · <span class="low">Out of stock</span>':st?` · <span class="${st==='low'?'low':''}">${fmtQty(p.stock,p.unit)} left</span>`:''}</span></button>${isOwner()?`<button class="tag-edit" data-act="editProduct" data-id="${p.id}" aria-label="Edit ${esc(p.name)}" title="Edit product">${PENCIL}</button>`:''}</div>`}).join('');
 }
 function viewSell(){
   const total = cartTotal(), last = db.sales.find(s=>s.id===state.lastId), cats = categories(), m = method(state.method);
@@ -37,13 +41,13 @@ function viewSell(){
   ${state.cart.length?`<button class="cartbar" data-act="toCart"><span>${state.cart.length} item${state.cart.length>1?'s':''} · <b class="mono">${money(total)}</b></span><span>Checkout ↓</span></button>`:''}
   <aside class="cart card" id="cart" aria-label="Current sale">
     <div class="cart-head"><h2>Current sale</h2><span class="mono muted" style="font-size:13px">${nextId()}</span></div>
-    <div class="lines">${state.cart.length ? state.cart.map((l,i)=>`
+    <div class="lines">${state.cart.length ? state.cart.map((l,i)=>{ const p = l.pid && usesPhotos() && findProduct(l.pid); return `
       <div class="line">
-        <div style="min-width:0"><div class="nm">${esc(l.name)}</div><div class="sub">${money(l.price)} per ${esc(l.unit)}</div></div>
+        <div class="ln-main">${p ? pimg(p, 'sm') : ''}<div style="min-width:0"><div class="nm">${esc(l.name)}</div><div class="sub">${money(l.price)} per ${esc(l.unit)}</div></div></div>
         <div class="lt">${money(l.price*l.qty)}</div>
         <div class="step"><button data-act="dec" data-i="${i}" aria-label="Less">−</button><span>${fmtQty(l.qty,l.unit)}</span><button data-act="inc" data-i="${i}" aria-label="More">+</button></div>
         <button class="rm" data-act="rm" data-i="${i}">Remove</button>
-      </div>`).join('') : `<div class="empty">No items yet. Tap a product to start a sale.</div>`}
+      </div>`}).join('') : `<div class="empty">No items yet. Tap a product to start a sale.</div>`}
     </div>
     <div class="total"><span class="eyebrow">Total</span><strong>${money(total)}</strong></div>
     <div><div class="eyebrow" style="margin-bottom:6px">Payment</div>
@@ -54,6 +58,7 @@ function viewSell(){
       <div class="change"><span>Change</span><span class="mono" id="changeOut"></span></div>`:''}
     ${m.kind==='credit'?`<label class="field">Customer name<input id="customer" placeholder="Who will pay later?" value="${esc(state.customer)}" maxlength="40"></label>`:''}
     ${m.kind==='digital' && (m.qr || m.account)?`<div class="qr-row"><span class="muted">${esc(m.account)}</span>${m.qr?`<button class="btn sm" data-act="showQr" data-id="${m.id}">Show QR code</button>`:''}</div>`:''}
+    ${m.kind==='online'?onlineBox():''}
     ${m.kind==='digital'?`<label class="field">${esc(m.name)} reference no. (optional)<input id="gref" placeholder="Reference or approval no." maxlength="30"></label>`:''}
     <label class="check"><input type="checkbox" id="lateChk" ${state.late?'checked':''}><span>This sale happened earlier and I forgot to record it</span></label>
     ${state.late?`<label class="field">Time the sale happened<input id="lateTime" type="time" value="${esc(state.lateTime)}"></label>`:''}
@@ -71,6 +76,82 @@ function watchCartBar(){
   if (!bar || !cart || !window.IntersectionObserver) return;
   cartIO = new IntersectionObserver(([e]) => bar.classList.toggle('away', e.isIntersecting), {threshold:.1});
   cartIO.observe(cart);
+}
+
+/* the cart's options for an online (PayMongo) method */
+function onlineBox(){
+  const pmg = db.workspace.paymongo;
+  if (!pmg) return `<p class="err" style="margin:0">PayMongo isn’t connected yet.${isOwner()?' Connect it under Settings → Online payments.':' Ask the owner to connect it.'}</p>`;
+  return `<div class="chips">${[['qr','QR Ph on screen'],['link','Payment link']].map(([k,l])=>`<button class="chip" data-act="payMode" data-v="${k}" aria-pressed="${state.payMode===k}">${l}</button>`).join('')}</div>
+    <p class="note">${state.payMode==='qr' ? 'The customer scans the code with GCash, Maya or any bank app.' : 'Send the link (Messenger, SMS). The customer picks GCash, Maya, card or QR Ph.'} The sale is marked paid by itself.${pmg.live?'':' <b>Test mode:</b> no real money moves.'}</p>`;
+}
+
+/* ---------- online payment dialog (PayMongo) ---------- */
+const payState = s => s.voided && !(s.pay && s.pay.status==='paid') ? 'cancelled' : (s.pay && s.pay.status) || 'none';
+const payExpired = p => !!(p && p.status==='awaiting' && p.expiresAt && p.expiresAt < Date.now());
+const channelName = c => CHANNELS[c] || (c ? String(c).replace(/_/g,' ') : 'PayMongo');
+function payModal(){
+  return `<div class="card sheet" data-stop role="dialog" aria-label="Online payment" aria-live="polite" id="payBox">${payBody()}</div>`;
+}
+let payTimer;
+function payBody(){
+  const mo = state.modal, s = db.sales.find(x => x.uuid===mo.id);
+  const head = t => `<div class="cart-head"><h2>${t}</h2><button type="button" class="btn ghost" data-act="closeModal">Close</button></div>`;
+  clearTimeout(payTimer);
+  if (!s) return head('Online payment') + '<p class="muted">This sale is no longer here.</p>';
+  const p = s.pay || {}, st = payState(s), amt = `<div class="qr-amt"><span class="eyebrow">${esc(s.id)} · amount to pay</span><strong>${money(s.total)}</strong></div>`;
+  const cancel = `<button type="button" class="btn" data-act="payCancel" data-confirm="Tap again: void ${esc(s.id)}">Customer didn’t pay</button>`;
+  if (st==='paid') return head('Paid') + `<div class="verdict v-ok"><strong>${money(s.total)} received</strong> via ${esc(channelName(p.channel))}${p.paymentId?` · <span class="mono">${esc(p.paymentId)}</span>`:''}</div>
+    ${p.afterVoid?'<p class="err">This sale was cancelled before the money arrived. The owner should refund it in PayMongo or record the sale again.</p>':''}
+    <div class="actions"><button type="button" class="btn primary" data-act="closeModal">Done</button></div>`;
+  if (st==='cancelled') return head('Cancelled') + `<p class="muted" style="margin:0">${esc(s.id)} was voided and its items are back in stock.</p><div class="actions"><button type="button" class="btn primary" data-act="closeModal">Done</button></div>`;
+  if (mo.busy) return head('Online payment') + amt + `<div class="empty"><div class="spinner"></div>${mo.busy==='link'?'Making a payment link…':'Getting a QR Ph code from PayMongo…'}</div>`;
+  const other = p.mode==='link' ? ['qr','Show a QR Ph code instead'] : ['link','Use a payment link instead'];
+  const switcher = `<button type="button" class="btn" data-act="payAgain" data-v="${other[0]}">${other[1]}</button>`;
+  if (mo.err || st==='none' || st==='failed') return head('Online payment') + amt +
+    `<p class="err" style="margin:0">${esc(mo.err || (st==='failed' ? 'The payment didn’t go through' + (p.error ? ': ' + p.error : '.') : 'This sale hasn’t been charged yet.'))}</p>
+    <div class="actions"><button type="button" class="btn primary" data-act="payAgain" data-v="${p.mode || state.payMode}">Try again</button>${cancel}</div>`;
+  if (payExpired(p)) return head('QR code expired') + amt + `<p class="muted" style="margin:0">The code ran out before it was paid.</p>
+    <div class="actions"><button type="button" class="btn primary" data-act="payAgain" data-v="qr">New QR code</button>${switcher}${cancel}</div>`;
+  if (p.expiresAt) payTimer = setTimeout(refreshPay, Math.max(1000, p.expiresAt - Date.now() + 500));
+  const wait = `<p class="pay-wait"><span class="dot" aria-hidden="true"></span>Waiting for payment. This updates by itself.</p>`;
+  if (p.mode==='link') return head('Send the payment link') + amt +
+    `<label class="field">Payment link<input id="payUrl" value="${esc(p.url)}" readonly></label>
+    <div class="actions" style="margin:0"><button type="button" class="btn primary" data-act="payCopy">Copy link</button>${navigator.share?'<button type="button" class="btn" data-act="payShare">Share…</button>':''}<a class="btn" href="${esc(p.url)}" target="_blank" rel="noopener">Open</a></div>
+    ${wait}<div class="actions">${switcher}${cancel}</div>`;
+  return head('Scan to pay') + amt + `<img class="qr-big" src="${esc(p.qr)}" alt="QR Ph code for ${esc(money(s.total))}">
+    <p class="note">Any GCash, Maya or bank app can scan this QR Ph code. Valid until ${fmtTime(p.expiresAt)}.</p>
+    ${wait}<div class="actions">${switcher}${cancel}</div>`;
+}
+/* redraws only the dialog, so live updates don't flash the whole screen */
+function refreshPay(){ const box = $('#payBox'); if (box && state.modal && state.modal.type==='pay') box.innerHTML = payBody(); }
+
+/* asks the server for a QR Ph code or a payment link for a recorded sale */
+async function startCharge(uuid, mode){
+  const mo = state.modal = {type:'pay', id:uuid, busy:mode};
+  refreshPay();
+  try {
+    const pay = await api.paymongo.charge(uuid, mode);
+    const s = db.sales.find(x => x.uuid===uuid); if (s) s.pay = pay;
+  } catch (err) { console.error(err); mo.err = friendly(err); }
+  mo.busy = false;
+  if (state.modal===mo) refreshPay();
+}
+/* any member: the customer walked away, so void the sale (the server puts the items back in stock) */
+async function cancelPayment(el){
+  if (!arm(el)) return false;
+  const s = db.sales.find(x => x.uuid===state.modal.id);
+  if (!await attempt(() => api.paymongo.cancel(s.uuid), {btn:el, label:'Cancelling…'})) return false;
+  if (!s.voided) {
+    s.voided = {reason:'Online payment cancelled', ts:Date.now(), by:me.name};
+    s.items.forEach(it => { const p = it.pid && (db.products[s.store]||[]).find(x => x.id===it.pid); if (p && p.stock!=null) p.stock = r2(p.stock + it.qty); });
+  }
+  toast(s.id + ' voided. Its items are back in stock.');
+}
+function sharePayLink(){
+  const s = db.sales.find(x => x.uuid===state.modal.id);
+  navigator.share({title:'Pay ' + money(s.total), text:`${cfg().business}: payment for ${s.id}`, url:s.pay.url}).catch(() => {});
+  return false;
 }
 
 /* big QR for the customer to scan, with the amount to send */
@@ -93,6 +174,12 @@ function checkoutErr(){
     if (p && p.stock!=null && l.qty > p.stock) return {msg:`Only ${fmtQty(p.stock,p.unit)} of ${p.name} left in stock.`, block:true}; }
   if (k==='cash' && state.tendered!=='' && num(state.tendered) < t) return {msg:'Cash received is less than the total.', block:true};
   if (k==='credit' && !state.customer.trim()) return {msg:'Enter the customer’s name so this can be collected later.', block:true};
+  if (k==='online') {
+    if (!db.workspace.paymongo) return {msg:'', block:true};
+    if (state.late) return {msg:'A late entry was already paid. Pick the method the customer actually used.', block:true};
+    if (!state.online) return {msg:'Online payments need an internet connection.', block:true};
+    if (t < PAYMONGO_MIN) return {msg:'PayMongo can only charge ' + money(PAYMONGO_MIN) + ' or more.', block:true};
+  }
   if (state.late) {
     if (!state.lateTime) return {msg:'Enter the time the sale happened.', block:true};
     const ts = new Date(todayKey()+'T'+state.lateTime).getTime();
@@ -104,7 +191,7 @@ function updateCheckout(){
   const t = cartTotal(), c = $('#changeOut');
   if (c) c.textContent = state.tendered==='' ? '—' : money(Math.max(0, (num(state.tendered)||0) - t));
   const e = checkoutErr(); $('#err').textContent = e.msg;
-  const b = $('#recordBtn'); b.disabled = e.block; b.textContent = state.cart.length ? 'Record sale · ' + money(t) : 'Record sale';
+  const b = $('#recordBtn'); b.disabled = e.block; b.textContent = (kindOf(state.method)==='online' ? 'Charge' : 'Record sale') + (state.cart.length ? ' · ' + money(t) : '');
 }
 
 /* ---------- actions ---------- */
@@ -160,5 +247,8 @@ async function recordSale(btn){
   cart.forEach(l => { const p = findProduct(l.pid); if (p && p.stock!=null) p.stock = r2(p.stock - l.qty); });
   const st = store(), n = +sale.id.split('-').pop(); if (n > (st.seq||0)) st.seq = n;
   Object.assign(state, {cart:[], tendered:'', customer:'', late:false, lateTime:'', method:(methodsOn()[0]||{}).id, lastId:sale.id});
-  toast('Sale ' + sale.id + ' recorded · ' + money(total));
+  if (k!=='online') return toast('Sale ' + sale.id + ' recorded · ' + money(total));
+  // recorded (receipt number, stock); now get the QR code or link. The dialog opens on the redraw after this returns.
+  state.modal = {type:'pay', id:sale.uuid, busy:state.payMode};
+  setTimeout(() => startCharge(sale.uuid, state.payMode));
 }

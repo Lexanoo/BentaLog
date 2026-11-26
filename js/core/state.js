@@ -21,8 +21,8 @@ let db = emptyDb();
 let me = null;
 
 const state = {
-  phase: 'boot',                   // boot | setup | auth | loading | onboard | app | error
-  user: null,                      // signed-in user: {id, email, name, avatar, provider}
+  phase: 'boot',                   // boot | setup | auth | verify | setpw | loading | onboard | app | error
+  user: null,                      // signed-in user: {id, email, name, avatar, provider, verified, hasPassword}
   memberships: [],                 // every shop this user belongs to
   error: '',
   authTab: 'login', authMsg: '',   // login | signup | forgot

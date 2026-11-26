@@ -1,10 +1,10 @@
 /* "My account" dialog: name, password (email accounts only), light / dark appearance, switch shop, sign out. */
 
 function accountModal(){
-  const google = me.provider==='google', shops = state.memberships.filter(m => m.status==='active');
+  const google = !(state.user && state.user.hasPassword), how = me.provider==='google' ? (google ? 'Signs in with Google' : 'Signs in with Google or email') : 'Signs in with email', shops = state.memberships.filter(m => m.status==='active');
   return `<form id="accountForm" class="card sheet" data-stop role="dialog" aria-label="My account" novalidate>
     <div class="cart-head"><h2>My account</h2><button type="button" class="btn ghost" data-act="closeModal">Close</button></div>
-    <div class="who">${avatarHtml(me.name, me.avatar)}<div>${esc(me.email)}<small>${ROLES[me.role]} at ${esc(db.workspace.name)} · ${google ? 'Signs in with Google' : 'Signs in with email'}</small></div></div>
+    <div class="who">${avatarHtml(me.name, me.avatar)}<div>${esc(me.email)}<small>${ROLES[me.role]} at ${esc(db.workspace.name)} · ${how}</small></div></div>
     <label class="field">Full name<input id="aName" value="${esc(me.name)}" maxlength="60" autocomplete="name"></label>
     ${google ? '<p class="note">Your password is managed by Google.</p>' : `
     <div class="eyebrow" style="margin-top:4px">Change password <span class="hint" style="text-transform:none;letter-spacing:0">Leave blank to keep it</span></div>

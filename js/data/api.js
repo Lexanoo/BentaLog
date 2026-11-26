@@ -62,7 +62,9 @@ const safePhoto = u => typeof u==='string' && u.length < 2000 && u.startsWith(ph
 /* a Firebase user -> the app's user */
 const toUser = u => ({id:u.uid, email:u.email || '', name:u.displayName || (u.email || '').split('@')[0],
   avatar: /^https:\/\//.test(u.photoURL || '') ? u.photoURL : null,
-  provider: u.providerData.some(p => p.providerId==='google.com') ? 'google' : 'email'});
+  provider: u.providerData.some(p => p.providerId==='google.com') ? 'google' : 'email',
+  verified: !!u.emailVerified,                                          // the database refuses accounts whose email isn't confirmed
+  hasPassword: u.providerData.some(p => p.providerId==='password')});   // can sign in with email and password
 const toStore = r => ({id:r.id, name:r.name, prefix:r.prefix, seq:+r.seq || 0});
 const toMethod = r => ({id:r.id, name:r.name, kind:r.kind, active:r.active!==false,
   qr: /^data:image\//.test(r.qr || '') ? r.qr : null, account: r.account || ''});
@@ -152,11 +154,35 @@ const api = {
   /* fn(user) runs once on load and on every sign-in / sign-out */
   onAuth: fn => fbAuth.onAuthStateChanged(u => fn(u ? toUser(u) : null)),
   signIn: (email, password) => fbAuth.signInWithEmailAndPassword(email, password),
+  /* new email accounts must confirm their address before the database lets them in (uid() in schema.sql);
+     the profile is saved after that, in proceed() (main.js) */
   async signUp(name, email, password){
     const {user} = await fbAuth.createUserWithEmailAndPassword(email, password);
     await user.updateProfile({displayName:name});
-    await api.saveProfile();
+    await api.sendVerification().catch(e => console.warn('Confirmation email not sent', e));   // "Send the link again" retries
     return toUser(user);
+  },
+  /* emails the confirmation link; the link brings the person back to the app */
+  sendVerification: () => withContinueUrl(s => fbAuth.currentUser.sendEmailVerification(s)),
+  /* fetches the latest account details (e.g. after the email was confirmed) and a fresh token that carries them */
+  async refreshUser(){
+    const u = fbAuth.currentUser; if (!u) throw new Error('You need to sign in first.');
+    await u.reload();
+    if (fbAuth.currentUser.emailVerified) await fbAuth.currentUser.getIdToken(true);
+    return toUser(fbAuth.currentUser);
+  },
+  /* Google accounts: add a password, so the same account also signs in with email and password */
+  async addPassword(password){
+    const u = fbAuth.currentUser; if (!u) throw new Error('You need to sign in first.');
+    const cred = firebase.auth.EmailAuthProvider.credential(u.email, password);
+    const link = () => u.linkWithCredential(cred).catch(e => { if (e.code!=='auth/provider-already-linked') throw e; });
+    try { await link(); }
+    catch (e) {
+      if (e.code!=='auth/requires-recent-login') throw e;
+      await u.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());   // Firebase wants a fresh Google sign-in first
+      await link();
+    }
+    return api.refreshUser();
   },
   /* popup first; falls back to a full-page redirect when the browser blocks popups */
   async google(){
@@ -169,7 +195,7 @@ const api = {
     }
   },
   /* Firebase emails a link to its own page where the new password is set */
-  sendReset: email => fbAuth.sendPasswordResetEmail(email, {url:appUrl()}).catch(e => { if (e.code!=='auth/user-not-found') throw e; }),
+  sendReset: email => withContinueUrl(s => fbAuth.sendPasswordResetEmail(email, s)).catch(e => { if (e.code!=='auth/user-not-found') throw e; }),
   setPassword: password => fbAuth.currentUser.updatePassword(password),
   signOut: () => fbAuth.signOut(),
   /* profiles: one per person, kept up to date at every sign-in. Then picks up shops made under an earlier sign-in
@@ -390,6 +416,16 @@ const api = {
     await q(sb.from('members').update({name}).eq('user_id', userId));
   },
 };
+
+/* Firebase emails (confirm address, reset password) link back to this page when its address is an authorized domain
+   in Firebase; otherwise the email is sent without the way back rather than not at all. */
+async function withContinueUrl(send){
+  try { return await send({url:appUrl()}); }
+  catch (e) {
+    if (!/auth\/(unauthorized-continue-uri|invalid-continue-uri|missing-continue-uri|unauthorized-domain)/.test(e.code || '')) throw e;
+    return send(undefined);
+  }
+}
 
 /* runs the PayMongo server function (supabase/functions/paymongo) and returns what it sends back */
 async function callServer(action, body){

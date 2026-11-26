@@ -9,6 +9,8 @@ const ACTIONS = {
   /* sign in */
   authTab:      el => { state.authTab = el.dataset.v; state.authMsg = ''; },
   google:       el => doGoogle(el),
+  resendVerify: el => doResendVerify(el),
+  checkVerified: el => doCheckVerified(el),
   logout:       () => logout(),
   retry:        () => enterShop(),
   pwToggle:     el => { const i = el.parentElement.querySelector('input'), show = i.type==='password';
@@ -129,7 +131,7 @@ const ACTIONS = {
 
 /* form id -> submit handler(event) */
 const FORMS = {
-  loginForm:doLogin, signupForm:doSignup, forgotForm:doForgot,
+  loginForm:doLogin, signupForm:doSignup, forgotForm:doForgot, setPwForm:doSetPassword,
   createShopForm:doCreateShop, joinShopForm:doJoinShop,
   productForm:saveProduct, userForm:saveUser, accountForm:saveAccount,
   bizForm:saveBiz, storeForm:saveStore, methodForm:saveMethod, pmForm:connectPaymongo,

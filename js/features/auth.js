@@ -38,21 +38,20 @@ function viewAuth(){
       <button data-act="authTab" data-v="login" aria-pressed="${t==='login'}">Sign in</button>
       <button data-act="authTab" data-v="signup" aria-pressed="${t==='signup'}">Create account</button>
     </div>`;
-  const google = `<button type="button" class="btn google" data-act="google">${GOOGLE_G}<span>Continue with Google</span></button><div class="or">or</div>`;
+  const google = `<div class="or">or</div><button type="button" class="btn google" data-act="google">${GOOGLE_G}<span>Continue with Google</span></button>`;
   const forms = {
     login: `<form id="loginForm" class="auth-form" novalidate>
         <div><h2>Welcome back</h2><p class="muted lede">Sign in to record and review sales.</p></div>
         <p class="ok" role="status">${esc(state.authMsg)}</p>
-        ${google}
         <label class="field">Email<input id="lEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"></label>
         <label class="field">Password${pwInput('lPass','current-password')}</label>
         <div style="text-align:right;margin-top:-6px"><button type="button" class="linkbtn" data-act="authTab" data-v="forgot" style="font-size:13px">Forgot password?</button></div>
         <p class="err" id="authErr" role="alert"></p>
         <button class="btn primary record" type="submit">Sign in</button>
+        ${google}
       </form>`,
     signup: `<form id="signupForm" class="auth-form" novalidate>
         <div><h2>Create your account</h2><p class="muted lede">${invite ? 'Then the owner approves you and the shop opens.' : 'Then set up your shop, or join one with an invite code.'}</p></div>
-        ${google}
         <label class="field">Full name<input id="sName" autocomplete="name" maxlength="60"></label>
         <label class="field">Email<input id="sEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"></label>
         <div class="row2">
@@ -61,6 +60,8 @@ function viewAuth(){
         </div>
         <p class="err" id="authErr" role="alert"></p>
         <button class="btn primary record" type="submit">Create account</button>
+        ${google}
+        <p class="hint" style="margin:0;text-align:center">We’ll email you a link to confirm your address before you can start.</p>
       </form>`,
     forgot: `<form id="forgotForm" class="auth-form" novalidate>
         <div><h2>Reset your password</h2><p class="muted lede">We’ll email you a link to set a new one.</p></div>
@@ -79,6 +80,42 @@ function viewAuth(){
     </div>
     <div class="card auth-card">${invite && t!=='forgot' ? `<p class="invite-note"><strong>You’re invited to join a shop</strong> (code <span class="mono">${esc(invite)}</span>). ${t==='signup' ? 'Create your account' : 'Sign in'} and your request goes to the owner automatically.</p>` : ''}${t==='login'||t==='signup' ? tabs : ''}${forms[t] || forms.login}</div>
   </div>`;
+}
+
+/* Two steps between signing in and the shop (see proceed() in main.js):
+   verify: email accounts confirm their address first, so nobody gets in with an email they don't own;
+   setpw:  Google accounts add a password, so they can also sign in with email and password. */
+const gateCard = body => `<div class="screen"><div class="card auth-card" style="max-width:440px;width:100%">
+    <h1 class="logo" style="font-size:30px">Benta<b>Log</b></h1>${body}</div></div>`;
+
+function viewVerify(){
+  const u = state.user || {};
+  return gateCard(`<div class="auth-form">
+    <div><h2>Check your email</h2>
+      <p class="muted lede">We sent a confirmation link to <b>${esc(u.email)}</b>. Open it, then come back here. This page continues by itself once you’ve confirmed.</p></div>
+    <p class="ok" role="status">${esc(state.authMsg)}</p>
+    <p class="err" id="authErr" role="alert"></p>
+    <button type="button" class="btn primary record" data-act="checkVerified">I’ve confirmed my email</button>
+    <button type="button" class="btn" data-act="resendVerify">Send the link again</button>
+    <p class="muted" style="margin:0;text-align:center;font-size:14px">Not in your inbox? Check Spam. Wrong email?
+      <button type="button" class="linkbtn" data-act="logout">Sign out</button> and create the account again.</p>
+  </div>`);
+}
+
+function viewSetPassword(){
+  const u = state.user || {};
+  return gateCard(`<form id="setPwForm" class="auth-form" novalidate>
+    <div><h2>Set a password</h2>
+      <p class="muted lede">You signed in with Google as <b>${esc(u.email)}</b>. Add a password so you can also sign in with this email and password, for example on a shared phone.</p></div>
+    <input type="email" autocomplete="username" value="${esc(u.email)}" hidden>
+    <div class="row2">
+      <label class="field"><span>Password <span class="hint">6+ characters</span></span>${pwInput('gPass','new-password')}</label>
+      <label class="field">Confirm password${pwInput('gPass2','new-password')}</label>
+    </div>
+    <p class="err" id="authErr" role="alert"></p>
+    <button class="btn primary record" type="submit">Save password and continue</button>
+    <p class="muted" style="margin:0;text-align:center;font-size:14px"><button type="button" class="linkbtn" data-act="logout">Sign out</button></p>
+  </form>`);
 }
 
 /* ---------- actions ---------- */
@@ -105,7 +142,36 @@ async function doSignup(e){
   const ok = await attempt(async () => { user = await api.signUp(name, email, pw); }, {btn:e.submitter, errEl:$('#authErr'), label:'Creating…'});
   signingUp = false;
   if (ok) state.user = user;
-  if (state.user) await enterShop();   // also when only the name step failed: the account exists and is signed in
+  if (!state.user) return false;
+  // the account exists and is signed in (also when only the name step failed): next is confirming the email
+  state.authMsg = '';
+  await proceed();
+  return false;
+}
+
+async function doResendVerify(el){
+  if (!await attempt(() => api.sendVerification(), {btn:el, errEl:$('#authErr'), label:'Sending…'})) return false;
+  state.authMsg = 'A new link is on its way to ' + state.user.email + '.';
+}
+
+async function doCheckVerified(el){
+  let u;
+  if (!await attempt(async () => { u = await api.refreshUser(); }, {btn:el, errEl:$('#authErr'), label:'Checking…'})) return false;
+  if (!u.verified) return authErr('Not confirmed yet. Open the link in the email we sent, then try again.');
+  state.user = u; state.authMsg = '';
+  await proceed();
+  return false;
+}
+
+async function doSetPassword(e){
+  const pw = $('#gPass').value, pw2 = $('#gPass2').value;
+  if (pw.length < 6) return authErr('Password must be at least 6 characters.');
+  if (pw !== pw2) return authErr('The two passwords don’t match.');
+  let u;
+  if (!await attempt(async () => { u = await api.addPassword(pw); }, {btn:e.submitter, errEl:$('#authErr'), label:'Saving…'})) return false;
+  state.user = u;
+  toast('Password saved. You can now also sign in with ' + u.email + '.');
+  await proceed();
   return false;
 }
 

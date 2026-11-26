@@ -19,11 +19,12 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5';
 
 const FIREBASE_PROJECT = Deno.env.get('FIREBASE_PROJECT_ID') || 'bentalog-c934e';
 const GOOGLE_KEYS = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'));
-/* the Firebase user id from a valid, unexpired Firebase ID token for this project; null otherwise */
+/* the Firebase user id from a valid, unexpired Firebase ID token for this project whose email is confirmed; null otherwise */
 async function firebaseUser(token: string): Promise<string | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, GOOGLE_KEYS, { issuer: 'https://securetoken.google.com/' + FIREBASE_PROJECT, audience: FIREBASE_PROJECT });
+    if (payload.email_verified !== true) return null;
     return typeof payload.sub === 'string' && payload.sub ? payload.sub : null;
   } catch { return null; }
 }

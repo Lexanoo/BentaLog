@@ -10,6 +10,8 @@ function render(){
   switch (state.phase) {
     case 'setup':   app.innerHTML = viewSetup(); return;
     case 'auth':    app.innerHTML = viewAuth(); return;
+    case 'verify':  app.innerHTML = viewVerify(); return;
+    case 'setpw':   app.innerHTML = viewSetPassword(); return;
     case 'onboard': app.innerHTML = viewOnboard(); return;
     case 'error':   app.innerHTML = viewError(); return;
     case 'app':     app.innerHTML = viewShell(); formatAll(); showActiveTabs(); if (state.view==='sell') watchCartBar(); return;

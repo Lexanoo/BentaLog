@@ -98,6 +98,8 @@ If something goes wrong: Supabase → **Edge Functions → paymongo → Logs** s
 ## Security
 
 - **Sign-in** is Firebase Authentication. Supabase checks every Firebase ID token's signature and refuses tokens from other Firebase projects; the database rules read the Firebase user id from the token (`uid()`), and the PayMongo function checks the token against Google's public keys.
+- **Confirmed emails only**: new email accounts get a confirmation link and stay on "Check your email" until it's opened. The database and the PayMongo function also refuse any token whose email isn't confirmed (Google sign-ins always are), so an account made with someone else's address gets nothing.
+- **One account per email**: people who sign in with Google set a password right after, so the same account also signs in with email and password. In Firebase, keep **Authentication → Settings → User account linking** on **Link accounts that use the same email** (the default), so an address can't get a second, separate account.
 - **Row-level security** ([supabase/schema.sql](supabase/schema.sql)): every table is closed by default. Members of a shop read its data; only owners change setup, products, stock and users. People who aren't signed in get nothing.
 - **Sales and stock go through the database**: `record_sale` assigns the receipt number, checks and lowers stock, works out the total and copies each product's cost in one transaction; staff can't add or edit sales any other way. `void_sale` and `move_stock` are owner-only.
 - **Checks on what records hold**: units and receipt numbers can't contain markup, a product photo must be a file in this project's `product-photos` bucket under that product, a payment method's QR must be an inline PNG or JPEG, and sizes are limited.

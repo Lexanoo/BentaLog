@@ -28,11 +28,14 @@ $$;
 create or replace function public.firebase_project() returns text language sql immutable as $$
   select 'bentalog-c934e'
 $$;
--- The signed-in person's Firebase user id, taken from their verified Firebase ID token; null when nobody is signed in.
--- Firebase tokens carry no Supabase `role`, so requests run as the anon role: every rule below checks uid() instead.
+-- The signed-in person's Firebase user id, taken from their verified Firebase ID token; null when nobody is signed in,
+-- and also null until the account's email address is confirmed (Google sign-ins always are), so nobody gets in
+-- with an email they don't own. Firebase tokens carry no Supabase `role`, so requests run as the anon role:
+-- every rule below checks uid() instead.
 create or replace function public.uid() returns text language sql stable as $$
   select case when auth.jwt()->>'iss' = 'https://securetoken.google.com/' || public.firebase_project()
                and auth.jwt()->>'aud' = public.firebase_project()
+               and auth.jwt()->>'email_verified' = 'true'
               then nullif(auth.jwt()->>'sub', '') end
 $$;
 

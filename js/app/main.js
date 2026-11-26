@@ -1,7 +1,9 @@
 /* Startup and session flow:
-   page load -> Firebase restores the signed-in user -> onAuth()
+   page load -> Firebase restores the signed-in user -> onAuth() -> proceed()
      signed out          -> sign-in screen
-     signed in           -> save the profile (and pick up shops from an earlier sign-in), then
+     email not confirmed -> "Check your email" (the database also refuses unconfirmed accounts)
+     no password yet     -> "Set a password" (Google sign-ins), so email and password works too
+     ready               -> save the profile (and pick up shops from an earlier sign-in), then
                             enterShop(): find the user's shops
        no active shop    -> onboarding (create one or join with a code)
        has a shop        -> openShop(): load its data from Supabase, keep it in sync live, show the app */
@@ -17,10 +19,35 @@ async function onAuth(user){
   const same = state.user && state.user.id===user.id;
   state.user = user;
   if (signingUp) return;   // doSignup opens the shop once the new account has its name
-  if (same && (state.phase==='app' || state.phase==='loading' || state.phase==='onboard')) return;
+  if (same && ['app', 'loading', 'onboard', 'verify', 'setpw'].includes(state.phase)) return;
+  await proceed();
+}
+
+/* the steps every sign-in goes through before the shop opens */
+async function proceed(){
+  const u = state.user; if (!u) return;
+  if (!u.verified) { state.phase = 'verify'; rerender(); watchVerified(); return; }
+  if (!u.hasPassword) { state.phase = 'setpw'; rerender(); return; }
   state.phase = 'loading'; rerender();
   await api.saveProfile().catch(e => console.warn('Profile not saved', e));   // before looking for shops: it may link earlier ones
   await enterShop();
+}
+
+/* on "Check your email": notices the confirmation (made in another tab or on the phone) without a click */
+let verifyTimer = null;
+function watchVerified(){
+  clearInterval(verifyTimer);
+  verifyTimer = setInterval(async () => {
+    if (state.phase!=='verify' || !state.user) return clearInterval(verifyTimer);
+    try {
+      const u = await api.refreshUser();
+      if (!u.verified || state.phase!=='verify' || !state.user || u.id!==state.user.id) return;
+      clearInterval(verifyTimer);
+      state.user = u; state.authMsg = '';
+      toast('Email confirmed');
+      await proceed();
+    } catch (e) { console.warn('Couldn’t check the email confirmation', e); }
+  }, 5000);
 }
 
 /* gives up on a stalled request so the loading screen can't spin forever */

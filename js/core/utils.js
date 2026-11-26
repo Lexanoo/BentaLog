@@ -133,8 +133,10 @@ async function attempt(fn, {btn, errEl, label='Saving…'} = {}){
 /* Firebase sign-in / Supabase / network errors -> sentences people can act on.
    Messages the database raises itself (supabase/schema.sql: "Only 3 pcs of Rice left in stock.") are already plain and pass through. */
 const FRIENDLY = [
-  [/auth\/(invalid-credential|invalid-login-credentials|wrong-password|user-not-found)/i, 'Email or password is incorrect.'],
-  [/auth\/email-already-in-use/i, 'An account with this email already exists. Sign in instead.'],
+  [/auth\/(invalid-credential|invalid-login-credentials|wrong-password|user-not-found)/i, 'Email or password is incorrect. If you signed up with Google, use Continue with Google.'],
+  [/auth\/(email-already-in-use|credential-already-in-use)/i, 'An account with this email already exists. Sign in instead (with Google if you signed up that way).'],
+  [/auth\/(popup-closed-by-user|cancelled-popup-request)/i, 'The Google window was closed before finishing. Try again.'],
+  [/auth\/user-mismatch/i, 'Choose the same Google account you signed in with.'],
   [/auth\/account-exists-with-different-credential/i, 'This email already signs in another way. Use email and password, or the method you used before.'],
   [/auth\/invalid-email/i, 'Enter a valid email address.'],
   [/auth\/weak-password/i, 'Password must be at least 6 characters.'],

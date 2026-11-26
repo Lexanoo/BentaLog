@@ -1,6 +1,6 @@
 /* Sell screen: product grid, cart, payment and recording a sale.
-   Online (PayMongo) sales are recorded first, like any sale (receipt number, stock), then charged:
-   the payment dialog shows a QR Ph code or a payment link and turns to "Paid" when PayMongo's webhook says so. */
+   Online (HitPay) sales are recorded first, like any sale (receipt number, stock), then charged:
+   the payment dialog shows a QR Ph code or a payment link and turns to "Paid" once HitPay confirms it (its notification, or the dialog asking HitPay every few seconds). */
 
 function nudge(){
   const now = new Date(), h = now.getHours();
@@ -78,18 +78,32 @@ function watchCartBar(){
   cartIO.observe(cart);
 }
 
-/* the cart's options for an online (PayMongo) method */
+/* the cart's options for an online (HitPay) method */
 function onlineBox(){
-  const pmg = db.workspace.paymongo;
-  if (!pmg) return `<p class="err" style="margin:0">PayMongo isn’t connected yet.${isOwner()?' Connect it under Settings → Online payments.':' Ask the owner to connect it.'}</p>`;
+  const pmg = db.workspace.hitpay;
+  if (!pmg) return `<p class="err" style="margin:0">HitPay isn’t connected yet.${isOwner()?' Connect it under Settings → Online payments.':' Ask the owner to connect it.'}</p>`;
   return `<div class="chips">${[['qr','QR Ph on screen'],['link','Payment link']].map(([k,l])=>`<button class="chip" data-act="payMode" data-v="${k}" aria-pressed="${state.payMode===k}">${l}</button>`).join('')}</div>
     <p class="note">${state.payMode==='qr' ? 'The customer scans the code with GCash, Maya or any bank app.' : 'Send the link (Messenger, SMS). The customer picks GCash, Maya, card or QR Ph.'} The sale is marked paid by itself.${pmg.live?'':' <b>Test mode:</b> no real money moves.'}</p>`;
 }
 
-/* ---------- online payment dialog (PayMongo) ---------- */
+/* ---------- online payment dialog (HitPay) ---------- */
 const payState = s => s.voided && !(s.pay && s.pay.status==='paid') ? 'cancelled' : (s.pay && s.pay.status) || 'none';
 const payExpired = p => !!(p && p.status==='awaiting' && p.expiresAt && p.expiresAt < Date.now());
-const channelName = c => CHANNELS[c] || (c ? String(c).replace(/_/g,' ') : 'PayMongo');
+const channelName = c => CHANNELS[c] || (c ? String(c).replace(/_/g,' ') : 'HitPay');
+/* While the dialog shows a sale waiting for payment, ask HitPay about it every few seconds (the server checks with HitPay
+   and marks it paid), so the sale turns "Paid" even if HitPay's notification is late or doesn't arrive. */
+let payPollT = null;
+function pollPay(uuid){
+  if (payPollT) return;
+  payPollT = setTimeout(async () => {
+    payPollT = null;
+    const s = db.sales.find(x => x.uuid===uuid);
+    if (!s || !state.modal || state.modal.type!=='pay' || state.modal.id!==uuid || payState(s)!=='awaiting' || !state.online) return;
+    try { const pay = await api.online.check(uuid); if (pay) s.pay = pay; }
+    catch (e) { console.warn('Payment check failed', e); }
+    refreshPay();   // redraws and, while still waiting, asks again
+  }, 4000);
+}
 function payModal(){
   return `<div class="card sheet" data-stop role="dialog" aria-label="Online payment" aria-live="polite" id="payBox">${payBody()}</div>`;
 }
@@ -102,10 +116,10 @@ function payBody(){
   const p = s.pay || {}, st = payState(s), amt = `<div class="qr-amt"><span class="eyebrow">${esc(s.id)} · amount to pay</span><strong>${money(s.total)}</strong></div>`;
   const cancel = `<button type="button" class="btn" data-act="payCancel" data-confirm="Tap again: void ${esc(s.id)}">Customer didn’t pay</button>`;
   if (st==='paid') return head('Paid') + `<div class="verdict v-ok"><strong>${money(s.total)} received</strong> via ${esc(channelName(p.channel))}${p.paymentId?` · <span class="mono">${esc(p.paymentId)}</span>`:''}</div>
-    ${p.afterVoid?'<p class="err">This sale was cancelled before the money arrived. The owner should refund it in PayMongo or record the sale again.</p>':''}
+    ${p.afterVoid?'<p class="err">This sale was cancelled before the money arrived. The owner should refund it in HitPay or record the sale again.</p>':''}
     <div class="actions"><button type="button" class="btn primary" data-act="closeModal">Done</button></div>`;
   if (st==='cancelled') return head('Cancelled') + `<p class="muted" style="margin:0">${esc(s.id)} was voided and its items are back in stock.</p><div class="actions"><button type="button" class="btn primary" data-act="closeModal">Done</button></div>`;
-  if (mo.busy) return head('Online payment') + amt + `<div class="empty"><div class="spinner"></div>${mo.busy==='link'?'Making a payment link…':'Getting a QR Ph code from PayMongo…'}</div>`;
+  if (mo.busy) return head('Online payment') + amt + `<div class="empty"><div class="spinner"></div>${mo.busy==='link'?'Making a payment link…':'Getting a QR Ph code from HitPay…'}</div>`;
   const other = p.mode==='link' ? ['qr','Show a QR Ph code instead'] : ['link','Use a payment link instead'];
   const switcher = `<button type="button" class="btn" data-act="payAgain" data-v="${other[0]}">${other[1]}</button>`;
   if (mo.err || st==='none' || st==='failed') return head('Online payment') + amt +
@@ -115,12 +129,13 @@ function payBody(){
     <div class="actions"><button type="button" class="btn primary" data-act="payAgain" data-v="qr">New QR code</button>${switcher}${cancel}</div>`;
   if (p.expiresAt) payTimer = setTimeout(refreshPay, Math.max(1000, p.expiresAt - Date.now() + 500));
   const wait = `<p class="pay-wait"><span class="dot" aria-hidden="true"></span>Waiting for payment. This updates by itself.</p>`;
+  pollPay(s.uuid);
   if (p.mode==='link') return head('Send the payment link') + amt +
     `<label class="field">Payment link<input id="payUrl" value="${esc(p.url)}" readonly></label>
     <div class="actions" style="margin:0"><button type="button" class="btn primary" data-act="payCopy">Copy link</button>${navigator.share?'<button type="button" class="btn" data-act="payShare">Share…</button>':''}<a class="btn" href="${esc(p.url)}" target="_blank" rel="noopener">Open</a></div>
     ${wait}<div class="actions">${switcher}${cancel}</div>`;
   return head('Scan to pay') + amt + `<img class="qr-big" src="${esc(p.qr)}" alt="QR Ph code for ${esc(money(s.total))}">
-    <p class="note">Any GCash, Maya or bank app can scan this QR Ph code. Valid until ${fmtTime(p.expiresAt)}.</p>
+    <p class="note">Any GCash, Maya or bank app can scan this QR Ph code.${p.expiresAt ? ' Valid until ' + fmtTime(p.expiresAt) + '.' : ''}</p>
     ${wait}<div class="actions">${switcher}${cancel}</div>`;
 }
 /* redraws only the dialog, so live updates don't flash the whole screen */
@@ -131,7 +146,7 @@ async function startCharge(uuid, mode){
   const mo = state.modal = {type:'pay', id:uuid, busy:mode};
   refreshPay();
   try {
-    const pay = await api.paymongo.charge(uuid, mode);
+    const pay = await api.online.charge(uuid, mode);
     const s = db.sales.find(x => x.uuid===uuid); if (s) s.pay = pay;
   } catch (err) { console.error(err); mo.err = friendly(err); }
   mo.busy = false;
@@ -141,8 +156,8 @@ async function startCharge(uuid, mode){
 async function cancelPayment(el){
   if (!arm(el)) return false;
   const s = db.sales.find(x => x.uuid===state.modal.id);
-  if (!await attempt(() => api.paymongo.cancel(s.uuid), {btn:el, label:'Cancelling…'})) return false;
-  if (!s.voided) {
+  if (!await attempt(() => api.online.cancel(s.uuid), {btn:el, label:'Cancelling…'})) return false;
+  if (!s.voided && !(s.pay && s.pay.status==='paid')) {
     s.voided = {reason:'Online payment cancelled', ts:Date.now(), by:me.name};
     s.items.forEach(it => { const p = it.pid && (db.products[s.store]||[]).find(x => x.id===it.pid); if (p && p.stock!=null) p.stock = r2(p.stock + it.qty); });
   }
@@ -175,10 +190,10 @@ function checkoutErr(){
   if (k==='cash' && state.tendered!=='' && num(state.tendered) < t) return {msg:'Cash received is less than the total.', block:true};
   if (k==='credit' && !state.customer.trim()) return {msg:'Enter the customer’s name so this can be collected later.', block:true};
   if (k==='online') {
-    if (!db.workspace.paymongo) return {msg:'', block:true};
+    if (!db.workspace.hitpay) return {msg:'', block:true};
     if (state.late) return {msg:'A late entry was already paid. Pick the method the customer actually used.', block:true};
     if (!state.online) return {msg:'Online payments need an internet connection.', block:true};
-    if (t < PAYMONGO_MIN) return {msg:'PayMongo can only charge ' + money(PAYMONGO_MIN) + ' or more.', block:true};
+    if (t < ONLINE_MIN) return {msg:'Online payments need ' + money(ONLINE_MIN) + ' or more.', block:true};
   }
   if (state.late) {
     if (!state.lateTime) return {msg:'Enter the time the sale happened.', block:true};

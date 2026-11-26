@@ -358,7 +358,7 @@ footer{margin-top:32px;font-size:13px;color:var(--muted);display:flex;gap:10px;a
 .qr-amt strong{font-size:26px}
 .qr-big{display:block;justify-self:center;width:min(360px,100%);max-height:60vh;object-fit:contain;background:#fff;border-radius:12px;padding:10px}
 .qr-acct{margin:0;text-align:center;font-weight:600}
-/* online payments (PayMongo) */
+/* online payments (HitPay) */
 .pay-wait{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--muted)}
 .pay-wait .dot{width:10px;height:10px;border-radius:50%;background:var(--gold);animation:pay-pulse 1.2s ease-in-out infinite}
 @keyframes pay-pulse{50%{opacity:.25;transform:scale(.7)}}

@@ -7,10 +7,10 @@ project_id = "bentalog"
 enabled = true
 project_id = "bentalog-c934e"
 
-# The functions check callers themselves: paymongo verifies the Firebase ID token,
-# paymongo-webhook verifies PayMongo's signature. Supabase's own sign-in check would refuse both.
-[functions.paymongo]
+# The functions check callers themselves: hitpay verifies the Firebase ID token, and hitpay-webhook
+# only asks HitPay's API about a payment. Supabase's own sign-in check would refuse both.
+[functions.hitpay]
 verify_jwt = false
 
-[functions.paymongo-webhook]
+[functions.hitpay-webhook]
 verify_jwt = false

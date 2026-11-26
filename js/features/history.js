@@ -1,11 +1,11 @@
 /* History: sales for a date range (search; payment, status and staff filters; grouped by day; CSV export),
    and the stock log (deliveries received and stock corrected by hand).
-   Tap a sale for its receipt: the owner can void it or mark pay-later as paid; anyone can show an online (PayMongo) sale's
+   Tap a sale for its receipt: the owner can void it or mark pay-later as paid; anyone can show an online (HitPay) sale's
    QR code or link again, or cancel it if the customer didn't pay. Older days load when a range reaches them. */
 
 const histRange = () => rangeOf(state.histR, state.histFrom, state.histTo);
 const unpaidSales = () => storeSales().filter(s => kindOf(s.method)==='credit' && !s.paidTs && !s.voided);
-/* online sales still waiting for PayMongo (any date) */
+/* online sales still waiting for HitPay (any date) */
 const awaitingSales = () => storeSales().filter(s => kindOf(s.method)==='online' && !s.voided && payState(s)!=='paid');
 /* "Paid online", "Awaiting payment"…, for online sales only */
 const payPill = s => { if (kindOf(s.method)!=='online') return ''; const [l, c] = PAY_STATUS[payState(s)] || PAY_STATUS.none; return `<span class="pill ${c}">${l}</span>`; };
@@ -98,15 +98,15 @@ function sheet(){
       <dt>Sale time</dt><dd>${fmtDate(dayKey(s.ts))}, ${fmtTime(s.ts)}</dd>
       ${s.late?`<dt>Recorded at</dt><dd>${fmtTime(s.recordedTs)} <span class="pill p-late">Late entry</span></dd>`:''}
       <dt>Payment</dt><dd>${esc(method(s.method).name)}${s.gref?' · ref '+esc(s.gref):''}${s.customer?' · '+esc(s.customer):''} ${credit?(s.paidTs?'<span class="pill p-paid">Paid</span>':'<span class="pill p-utang">Unpaid</span>'):''} ${payPill(s)}</dd>
-      ${online && ps==='paid'?`<dt>Paid online</dt><dd>${esc(channelName(p.channel))} · ${fmtTime(p.paidTs)}${p.paymentId?` · <span class="mono">${esc(p.paymentId)}</span>`:''}${owner && p.fee!=null?`<br><span class="muted">PayMongo fee ${money(p.fee)} · you get ${money(p.net)}</span>`:''}</dd>`:''}
+      ${online && ps==='paid'?`<dt>Paid online</dt><dd>${esc(channelName(p.channel))} · ${fmtTime(p.paidTs)}${p.paymentId?` · <span class="mono">${esc(p.paymentId)}</span>`:''}${owner && p.fee!=null?`<br><span class="muted">HitPay fee ${money(p.fee)} · you get ${money(p.net)}</span>`:''}</dd>`:''}
       <dt>Recorded by</dt><dd>${esc(s.by)}</dd>
       ${s.voided?`<dt>Voided</dt><dd>${esc(s.voided.reason)} · ${esc(s.voided.by)}, ${fmtTime(s.voided.ts)}</dd>`:''}
     </dl>
-    ${p.afterVoid?`<p class="err" style="margin:0">The customer paid ${money(s.total)} after this sale was voided. Refund it in the PayMongo dashboard, or record the sale again.</p>`:''}
+    ${p.afterVoid?`<p class="err" style="margin:0">The customer paid ${money(s.total)} after this sale was voided. Refund it in the HitPay dashboard, or record the sale again.</p>`:''}
     ${resume?`<div class="actions"><button class="btn primary" data-act="payOpen" data-id="${s.uuid}">${ps==='awaiting' && !payExpired(p) ? 'Show the QR code or link' : 'Charge again or cancel'}</button></div>`:''}
     ${s.voided?'':(owner?`
       ${state.voidMode?`<label class="field">Reason for voiding<input id="voidReason" placeholder="e.g. Customer returned item" value="${esc(state.voidReason)}"></label>
-        ${online && ps==='paid'?'<p class="note">Voiding doesn’t send the money back. Refund it in the PayMongo dashboard too.</p>':''}
+        ${online && ps==='paid'?'<p class="note">Voiding doesn’t send the money back. Refund it in the HitPay dashboard too.</p>':''}
         <div class="actions"><button class="btn danger" data-act="confirmVoid" ${state.voidReason.trim()?'':'disabled'} id="cvBtn">Void ${s.id}</button><button class="btn" data-act="cancelVoid">Keep sale</button></div>`
       :`<div class="actions">${credit&&!s.paidTs?`<button class="btn primary" data-act="paid">Mark as paid</button>`:''}<button class="btn" data-act="voidMode">Void this sale</button></div>`}`
       :resume?'':`<div class="lock">Only the owner can void a sale or mark it as paid. The record stays in history either way.</div>`)}

@@ -6,16 +6,16 @@
 
    Tables (all rows carry workspace_id)
      profiles          one per person: name, email, avatar, provider, last_login
-     workspaces        shop: name, settings, join_code, paymongo {connected, live, since}
+     workspaces        shop: name, settings, join_code, hitpay {connected, live, since}
      members           workspace_id + user_id: role, status, name, email, avatar, last_seen
      stores            business tabs: name, prefix, seq (last receipt number)
      payment_methods   name, kind (cash | digital | online | credit), active, qr (image data URL), account
      products          store_id, name, category, sku, price, cost, unit, step, stock, reorder, active, photo, photo_path
-     sales             store_id, receipt_no, ts, items, total, method_id, …, unpaid, pay (PayMongo, server only)
+     sales             store_id, receipt_no, ts, items, total, method_id, …, unpaid, pay (online payment, server only)
      stock_moves       store_id, kind (restock | adjust | count), ts, items [{pid, name, unit, qty, cost, before, after}], …
      closings          id = storeId_day: store_id, day, expected, counted, diff
    Product photos: Storage bucket product-photos, files {shop}/{product}/{random}.webp.
-   Online payments (PayMongo) run in supabase/functions; the secret key never reaches the browser.
+   Online payments (HitPay) run in supabase/functions; the API key never reaches the browser.
    Times are milliseconds (Date.now()). */
 
 const CONFIG = window.BENTALOG_CONFIG || {};
@@ -121,7 +121,7 @@ function assembleShop(w){
   stores.forEach(s => byStore[s.id] = []);
   rows('products').sort(byCreated).forEach(p => (byStore[p.store_id] ||= []).push(toProduct(p)));
   return {
-    workspace: {id:w.ws, name:ws.name, joinCode:ws.join_code, paymongo: ws.paymongo && ws.paymongo.connected ? ws.paymongo : null},
+    workspace: {id:w.ws, name:ws.name, joinCode:ws.join_code, hitpay: ws.hitpay && ws.hitpay.connected ? ws.hitpay : null},
     settings: {...DEFAULT_SETTINGS, ...(ws.settings || {})},
     stores: stores.map(toStore), methods: rows('payment_methods').sort(byCreated).map(toMethod), products: byStore,
     sales: rows('sales').map(toSale).sort((a, b) => a.ts - b.ts),
@@ -390,12 +390,15 @@ const api = {
     return toClosing(await q(sb.from('closings').upsert(row).select().single()));
   },
 
-  /* ---------- online payments (PayMongo, through supabase/functions/paymongo) ---------- */
-  paymongo: {
-    connect: (ws, secretKey) => callServer('connect', {ws, secretKey}),
+  /* ---------- online payments (HitPay, through supabase/functions/hitpay) ---------- */
+  online: {
+    /* resolves with {live, addedMethod, webhook}: webhook is the address to add in HitPay (optional) */
+    connect: (ws, apiKey) => callServer('connect', {ws, apiKey}),
     disconnect: ws => callServer('disconnect', {ws}),
     /* mode 'qr' (QR Ph code on screen) or 'link' (checkout page to send); resolves with the sale's new `pay` */
     charge: (saleUuid, mode) => callServer('charge', {ws:curWs(), saleId:saleUuid, mode}).then(r => r.pay),
+    /* asks HitPay whether the sale was paid; resolves with the sale's `pay` */
+    check: saleUuid => callServer('check', {ws:curWs(), saleId:saleUuid}).then(r => r.pay),
     /* the customer didn't pay: voids the sale and puts its items back in stock (any member may do this, unlike voidSale) */
     cancel: saleUuid => callServer('cancel', {ws:curWs(), saleId:saleUuid}),
   },
@@ -427,14 +430,14 @@ async function withContinueUrl(send){
   }
 }
 
-/* runs the PayMongo server function (supabase/functions/paymongo) and returns what it sends back */
+/* runs the online payment server function (supabase/functions/hitpay) and returns what it sends back */
 async function callServer(action, body){
-  if (!sb) throw new Error('Online payments need the server functions. See README → PayMongo.');
-  const {data, error} = await sb.functions.invoke('paymongo', {body:{action, ...body}});
+  if (!sb) throw new Error('Online payments need the server functions. See README → Online payments.');
+  const {data, error} = await sb.functions.invoke('hitpay', {body:{action, ...body}});
   if (!error) return data;
   let msg = '';
   try { const r = error.context; if (r && typeof r.json==='function') { const j = await r.json(); msg = j && j.error; if (r.status===404 && !msg) msg = 'not-found'; } } catch (e) {}
   if (!msg || msg==='not-found' || /Failed to send a request|FunctionsFetchError|404/i.test(msg + ' ' + error.message))
-    throw new Error(msg && msg!=='not-found' ? msg : 'The payment server isn’t set up yet. Deploy supabase/functions (README → PayMongo).');
+    throw new Error(msg && msg!=='not-found' ? msg : 'The payment server isn’t set up yet. Deploy supabase/functions (README → Online payments).');
   throw new Error(msg);
 }

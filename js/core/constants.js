@@ -6,14 +6,14 @@ const DEFAULT_SETTINGS = {business:'My Business', currency:'₱', locale:'en-PH'
 const KINDS = {
   cash:   {label:'Cash', help:'Counts toward the cash drawer and works out change', pill:'p-cash'},
   digital:{label:'Digital or card', help:'E-wallet, bank transfer or card, with an optional reference number', pill:'p-gcash'},
-  online: {label:'Online (PayMongo)', help:'QR Ph code on screen or a payment link: GCash, Maya, bank apps, card. Marked paid by itself when the money arrives', pill:'p-online'},
+  online: {label:'Online (HitPay)', help:'QR Ph code on screen or a payment link: GCash, Maya, bank apps, card. Marked paid by itself when the money arrives', pill:'p-online'},
   credit: {label:'Pay later', help:'Needs the customer’s name and stays unpaid until marked paid', pill:'p-utang'},
 };
 
-/* PayMongo: how the customer paid (pay.channel on a sale) and what a sale's online payment is doing (pay.status) */
-const CHANNELS = {qrph:'QR Ph', gcash:'GCash', paymaya:'Maya', card:'Card', grab_pay:'GrabPay', dob:'Online banking', dob_ubp:'UnionBank', brankas_bdo:'BDO', brankas_landbank:'Landbank', brankas_metrobank:'Metrobank', billease:'BillEase', shopee_pay:'ShopeePay'};
+/* HitPay: how the customer paid (pay.channel on a sale) and what a sale's online payment is doing (pay.status) */
+const CHANNELS = {qrph:'QR Ph', qrph_netbank:'QR Ph', gcash_qr:'GCash', card_cybersource:'Card', grabpay_direct:'GrabPay', shopee_pay_later:'SPayLater', upay_online:'Online banking', upay_instapay:'InstaPay', wechat_pay:'WeChat Pay', gcash:'GCash', paymaya:'Maya', card:'Card', grab_pay:'GrabPay', dob:'Online banking', dob_ubp:'UnionBank', brankas_bdo:'BDO', brankas_landbank:'Landbank', brankas_metrobank:'Metrobank', billease:'BillEase', shopee_pay:'ShopeePay'};
 const PAY_STATUS = {awaiting:['Awaiting payment','p-utang'], paid:['Paid online','p-cash'], failed:['Payment failed','p-void'], cancelled:['Cancelled','p-paid'], none:['Not charged yet','p-utang']};
-const PAYMONGO_MIN = 20;   // PayMongo's smallest charge, in pesos
+const ONLINE_MIN = 1;   // smallest online charge, in pesos
 
 const ROLES = {owner:'Owner', staff:'Staff'};
 const STATUS = {active:['Active','p-cash'], pending:['Pending approval','p-utang'], disabled:['Deactivated','p-void']};

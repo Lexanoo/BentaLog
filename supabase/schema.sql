@@ -12,7 +12,7 @@
 -- Who may do what (row-level security, enforced by the database, not just the screens):
 --   members of a shop see its data; only owners change setup, products, stock and users;
 --   staff record sales through record_sale(), which assigns the receipt number and takes stock out in one transaction.
---   PayMongo secret keys and a sale's `pay` field are written only by the server (supabase/functions).
+--   Online payment (HitPay) API keys and a sale's `pay` field are written only by the server (supabase/functions).
 -- Times are milliseconds since 1970 (JavaScript's Date.now()), stored as bigint.
 -- =====================================================================
 
@@ -141,7 +141,7 @@ create table if not exists public.workspaces (
   name        text not null check (char_length(name) between 1 and 60),
   settings    jsonb not null default '{}'::jsonb check (pg_column_size(settings) < 20000),
   join_code   text unique,
-  paymongo    jsonb,                                   -- {connected, live, since}; written by the server only
+  paymongo    jsonb,                                   -- no longer used (online payments moved to HitPay)
   created_by  text default public.uid(),
   created_at  bigint not null default public.ms_now()
 );
@@ -222,7 +222,7 @@ create table if not exists public.sales (
   unpaid       boolean not null default false,          -- pay-later and not collected yet
   by_name      text not null default '' check (char_length(by_name) <= 80),
   by_user      text default public.uid(),
-  pay          jsonb,                                   -- PayMongo: {mode, status, qr, url, ...}; server only
+  pay          jsonb,                                   -- online payment: {provider, mode, status, qr, url, ...}; server only
   unique (workspace_id, receipt_no)
 );
 create index if not exists sales_ws_ts_idx on public.sales (workspace_id, ts);
@@ -257,7 +257,25 @@ create table if not exists public.closings (
   created_at   bigint not null default public.ms_now()
 );
 
--- PayMongo: the shop's secret key and webhook secret, and which sale a payment belongs to. Server only.
+-- Online payments go through HitPay ({connected, live, since}; written by the server only)
+alter table public.workspaces add column if not exists hitpay jsonb;
+
+-- HitPay: each shop's API key, and which sale each HitPay payment request belongs to. Server only.
+create table if not exists public.hitpay_keys (
+  workspace_id   text primary key references public.workspaces(id) on delete cascade,
+  api_key        text not null,
+  live           boolean not null default false,       -- false = HitPay sandbox (test) account
+  connected_by   text,
+  connected_at   bigint
+);
+create table if not exists public.hitpay_refs (
+  id           text primary key,                        -- HitPay payment request id
+  workspace_id text not null references public.workspaces(id) on delete cascade,
+  sale_id      text not null,
+  created_at   bigint not null default public.ms_now()
+);
+
+-- From the earlier PayMongo version: no longer used, kept closed. Delete them in Table Editor if you like.
 create table if not exists public.paymongo_keys (
   workspace_id   text primary key references public.workspaces(id) on delete cascade,
   secret_key     text not null,
@@ -306,12 +324,14 @@ alter table public.stock_moves     enable row level security;
 alter table public.closings        enable row level security;
 alter table public.paymongo_keys   enable row level security;   -- no policies: closed to every app user
 alter table public.paymongo_refs   enable row level security;
+alter table public.hitpay_keys     enable row level security;   -- no policies: closed to every app user
+alter table public.hitpay_refs     enable row level security;
 
 -- Firebase sign-ins arrive as the anon role (see uid() at the top), so anon and authenticated get the same table rights;
 -- the rules below decide what each person sees, and someone who isn't signed in (uid() is null) gets nothing.
 revoke all on all tables in schema public from anon, authenticated;
 grant select, insert, update, delete on all tables in schema public to anon, authenticated;
-revoke all on public.paymongo_keys, public.paymongo_refs from anon, authenticated;
+revoke all on public.paymongo_keys, public.paymongo_refs, public.hitpay_keys, public.hitpay_refs from anon, authenticated;
 
 do $$ declare r record; begin
   for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
@@ -597,7 +617,7 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
--- Server-only actions (PayMongo, supabase/functions). Not callable from the app.
+-- Server-only actions (online payments, supabase/functions/hitpay). Not callable from the app.
 -- ---------------------------------------------------------------------
 
 -- the customer didn't pay: void the sale and put its items back in stock; returns the old `pay`
@@ -608,7 +628,7 @@ begin
   select * into s from sales where id = p_sale and workspace_id = p_ws for update;
   if not found then raise exception 'That sale no longer exists.'; end if;
   old := coalesce(s.pay, '{}'::jsonb);
-  if old->>'status' = 'paid' then raise exception 'The customer already paid. Ask an owner to void it and refund it in PayMongo.'; end if;
+  if old->>'status' = 'paid' then raise exception 'The customer already paid. Ask an owner to void it and refund it in HitPay.'; end if;
   if s.voided is not null then return old; end if;
   select * into m from payment_methods where id = s.method_id;
   if m.kind is distinct from 'online' then raise exception 'Only online payments can be cancelled here.'; end if;
@@ -630,7 +650,7 @@ language plpgsql security definer set search_path = public as $$
 declare s sales; want bigint;
 begin
   select * into s from sales where id = p_sale and workspace_id = p_ws for update;
-  if not found or s.pay->>'status' = 'paid' then return; end if;   -- PayMongo may send the same event twice
+  if not found or s.pay->>'status' = 'paid' then return; end if;   -- the same payment may be reported more than once
   if p_failed then
     if s.pay->>'status' = 'awaiting' then
       update sales set pay = pay || jsonb_build_object('status', 'failed', 'error', left(coalesce(p_error, 'Payment failed'), 200)) where id = p_sale;
@@ -640,7 +660,7 @@ begin
   want := round(s.total * 100);
   if p_amount is not null and p_amount < want then
     update sales set pay = coalesce(pay, '{}'::jsonb) || jsonb_build_object('status', 'failed',
-      'error', format('PayMongo received %s, less than the sale''s %s. Check it in PayMongo.', to_char(p_amount / 100.0, 'FM999999990.00'), to_char(want / 100.0, 'FM999999990.00')))
+      'error', format('HitPay received %s, less than the sale''s %s. Check it in HitPay.', to_char(p_amount / 100.0, 'FM999999990.00'), to_char(want / 100.0, 'FM999999990.00')))
       where id = p_sale;
     return;
   end if;

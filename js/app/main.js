@@ -122,7 +122,7 @@ function onShopChange(fresh){
   changeT = setTimeout(() => {
     const waiting = new Set(db.sales.filter(s => s.pay && s.pay.status==='awaiting').map(s => s.uuid));
     applyShop(fresh);
-    // PayMongo's webhook marked a sale paid: say so on every device, and update the payment dialog if it's open
+    // HitPay confirmed a sale was paid: say so on every device, and update the payment dialog if it's open
     const paid = db.sales.filter(s => waiting.has(s.uuid) && s.pay && s.pay.status==='paid');
     if (paid.length && !(state.modal && state.modal.type==='pay' && paid.some(s => s.uuid===state.modal.id)))
       toast(paid.map(s => s.id).join(', ') + ' paid online · ' + money(paid.reduce((a, s) => a + s.total, 0)));

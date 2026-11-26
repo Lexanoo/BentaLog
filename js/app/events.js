@@ -43,7 +43,7 @@ const ACTIONS = {
   record:       el => recordSale(el),
   toCart:       () => { $('#cart').scrollIntoView({behavior:'smooth', block:'start'}); return false; },
   showQr:       el => { state.modal = {type:'qr', id:el.dataset.id}; },
-  /* online payments (PayMongo) */
+  /* online payments (HitPay) */
   payMode:      el => { state.payMode = el.dataset.v; },
   payOpen:      el => { state.openId = null; state.modal = {type:'pay', id:el.dataset.id}; },
   payAgain:     el => { startCharge(state.modal.id, el.dataset.v); return false; },
@@ -123,7 +123,8 @@ const ACTIONS = {
   delMethod:    el => deleteMethod(el),
   pickQr:       () => { $('#mQrFile').click(); return false; },
   rmQr:         () => removeQr(),
-  pmDisconnect: el => disconnectPaymongo(el),
+  pmDisconnect: el => disconnectHitpay(el),
+  pmCopyHook:   () => { copyText($('#pmHook').value, 'Webhook address copied'); return false; },
   reset:        el => resetSales(el),
   export:       el => downloadBackup(el),
   import:       () => { $('#importFile').click(); return false; },
@@ -134,7 +135,7 @@ const FORMS = {
   loginForm:doLogin, signupForm:doSignup, forgotForm:doForgot, setPwForm:doSetPassword,
   createShopForm:doCreateShop, joinShopForm:doJoinShop,
   productForm:saveProduct, userForm:saveUser, accountForm:saveAccount,
-  bizForm:saveBiz, storeForm:saveStore, methodForm:saveMethod, pmForm:connectPaymongo,
+  bizForm:saveBiz, storeForm:saveStore, methodForm:saveMethod, pmForm:connectHitpay,
   customForm:addCustomItem, restockForm:saveRestock, adjustForm:saveAdjust,
 };
 
